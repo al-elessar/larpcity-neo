@@ -387,6 +387,27 @@ TEST(crash_report_names_from_the_tables) {
   Fake returning(0x80000003, bare);
   returning.context.Rsp = reinterpret_cast<uptr>(&stack[0]);
   const std::string to_trap = handled(returning);
+  // A frame under a machine frame holds the instruction the system
+  // interrupted (an earlier exception, an APC), not a return address: it is
+  // named by its own address, so the trap there is named. Here the walk
+  // returns from the bare code into the system's exception dispatcher, whose
+  // unwind pops the allocation for its records, then the machine frame, Rip
+  // first and Rsp three slots up; every slot holds `here`, so whatever the
+  // allocation, the dispatcher's frame is followed by `here` and then a
+  // stack pointer outside the stack, which ends the walk.
+  const uptr dispatcher =
+      reinterpret_cast<uptr>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "KiUserExceptionDispatcher"));
+  REQUIRE(dispatcher != 0);
+  CHECK(crash::detail::pops_machine_frame(dispatcher + 1));
+  CHECK(!crash::detail::pops_machine_frame(here));
+  CHECK(!crash::detail::pops_machine_frame(bare));
+  // On this thread's stack: the walk stops at a stack pointer outside it.
+  alignas(16) u64 records[1024];
+  std::fill(std::begin(records), std::end(records), here);
+  records[0] = dispatcher + 1;
+  Fake interrupted(0x80000003, bare);
+  interrupted.context.Rsp = reinterpret_cast<uptr>(&records[0]);
+  const std::string in_dispatch = handled(interrupted);
   crash::set_known_sites({});
   crash::set_title_image(0);
   CHECK(has(at_trap, "  [title]  known cause: tests.trap\n"));
@@ -398,6 +419,11 @@ TEST(crash_report_names_from_the_tables) {
       std::string_view(to_trap).substr(caller + 1, to_trap.find('\n', caller + 1) - caller - 1);
   CHECK(has(caller_line, "  [title]  tests.known_function+0x"));
   CHECK(!has(to_trap, "tests.trap"));
+  const usize under = in_dispatch.find("\n  #2  ");
+  REQUIRE(under != std::string::npos);
+  const std::string_view under_line =
+      std::string_view(in_dispatch).substr(under + 1, in_dispatch.find('\n', under + 1) - under - 1);
+  CHECK(has(under_line, "  [title]  known cause: tests.trap"));
   CHECK(has(out, "  [title]  tests.known_function+0x"));
   CHECK(!has(out, "tests.not_a_function"));
   // A system DLL's frame gets the export its function starts at.

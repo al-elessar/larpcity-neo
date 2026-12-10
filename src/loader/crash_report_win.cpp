@@ -135,6 +135,7 @@ constinit std::atomic<bool> g_worker_lost{false};
 constinit std::atomic<u32> g_busy{0};  // the thread whose report is being written
 constinit std::atomic<detail::Job*> g_job{nullptr};
 std::vector<u64> g_frames;  // kMaxFrames reserved, so a report's unwind does not allocate
+u64 g_interrupted = 0;      // bit i: g_frames[i] is an interrupted instruction
 
 // `LARP_MINIDUMP=1`: dbghelp's MiniDumpWriteDump, loaded at the start.
 #pragma pack(push, 4)
@@ -692,17 +693,19 @@ void write_title_said(const Sink& sink, u32 to) noexcept {
 
 void write_frames(const Sink& sink, u32 to, const CONTEXT& context, uptr low, uptr high) noexcept {
   g_frames.clear();
+  g_interrupted = 0;
   if (low < high) {
-    unwind_into(context, low, high, g_frames);
+    unwind_into(context, low, high, g_frames, &g_interrupted);
   } else {
     g_frames.push_back(context.Rip);
   }
   Text t;
   for (usize i = 0; i < g_frames.size(); ++i) {
     const uptr address = static_cast<uptr>(g_frames[i]);
-    // #0 is the instruction that failed; the others are return addresses,
-    // whose module is the call's.
-    const bool returns = i != 0;
+    // #0 is the instruction that failed, and a frame under a machine frame
+    // (an earlier exception or an APC) the instruction that was interrupted;
+    // the others are return addresses, whose module is the call's.
+    const bool returns = i != 0 && ((g_interrupted >> i) & 1) == 0;
     const Where w = where(returns ? address - 1 : address);
     t.s("  #").d(i).s(i < 10 ? "  " : " ");
     put_location(t, w, address);
