@@ -298,7 +298,7 @@ path = \"${LARP_FFI_DIR}/src/lib.rs\""
     # The Agility SDK runtime the released Rust build runs on (apps/larp/agility.cpp):
     # the program exports D3D12SDKVersion and D3D12SDKPath, and d3d12.dll is loaded at
     # its first use, after `choose_agility` set the version in `main`.
-    target_sources(larp PRIVATE apps/larp/agility.cpp)
+    target_sources(larp PRIVATE apps/larp/agility.cpp apps/larp/agility_pe.cpp)
     target_link_options(larp PRIVATE /DELAYLOAD:d3d12.dll)
     target_link_libraries(larp PRIVATE delayimp)
   endif()
