@@ -348,10 +348,19 @@ std::string_view export_named(uptr base, u32 start) noexcept {
 // executable the game tables' entry (the function it is in, else an
 // instruction of that function the tables name, else the nearest entry
 // below); for any other module the export its function starts at.
-void put_name(Text& t, const Where& w, uptr address) noexcept {
+//
+// A caller's frame (`returns`) holds a return address: the instruction after
+// its call. It is named by the call, the byte before it, as a debugger does:
+// a call that is its function's last instruction returns to the next
+// function, and a call followed by a trap the tables name returns to the
+// trap, which the frame never reached. The offsets stay the address's own.
+void put_name(Text& t, const Where& w, uptr address, bool returns) noexcept {
   if (w.base == 0) return;
   const u32 rva = static_cast<u32>(address - w.base);
-  const std::optional<u32> start = function_start(address);
+  if (returns && rva == 0) return;
+  // The instruction the frame is in.
+  const u32 in = returns ? rva - 1 : rva;
+  const std::optional<u32> start = function_start(w.base + in);
   if (w.owner != Owner::Title) {
     if (!start) return;
     const std::string_view name = export_named(w.base, *start);
@@ -360,11 +369,11 @@ void put_name(Text& t, const Where& w, uptr address) noexcept {
   }
   const std::vector<Site>* sites = g_sites.load(std::memory_order_acquire);
   if (sites == nullptr || sites->empty()) return;
-  // The last entry at or below the address.
-  auto after = std::upper_bound(sites->begin(), sites->end(), rva, [](u32 v, const Site& s) { return v < s.rva; });
+  // The last entry at or below the instruction.
+  auto after = std::upper_bound(sites->begin(), sites->end(), in, [](u32 v, const Site& s) { return v < s.rva; });
   if (after == sites->begin()) return;
-  // A trap names its own address and no other.
-  if ((after - 1)->kind == SiteKind::Trap && (after - 1)->rva == rva) {
+  // A trap names its own address and no other; a caller's frame is never at one.
+  if (!returns && (after - 1)->kind == SiteKind::Trap && (after - 1)->rva == rva) {
     t.s("  ").s((after - 1)->name);
     return;
   }
@@ -691,11 +700,14 @@ void write_frames(const Sink& sink, u32 to, const CONTEXT& context, uptr low, up
   Text t;
   for (usize i = 0; i < g_frames.size(); ++i) {
     const uptr address = static_cast<uptr>(g_frames[i]);
-    const Where w = where(address);
+    // #0 is the instruction that failed; the others are return addresses,
+    // whose module is the call's.
+    const bool returns = i != 0;
+    const Where w = where(returns ? address - 1 : address);
     t.s("  #").d(i).s(i < 10 ? "  " : " ");
     put_location(t, w, address);
     t.s(owner_tag(w.owner));
-    put_name(t, w, address);
+    put_name(t, w, address, returns);
     sink.line(to, t);
   }
 }

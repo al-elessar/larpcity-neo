@@ -376,11 +376,28 @@ TEST(crash_report_names_from_the_tables) {
   const std::string at_trap = handled(fake);
   Fake past(0x80000003, here + 1);
   const std::string past_trap = handled(past);
+  // A caller's frame whose call is followed by a trap returns to the trap's
+  // address: it is named by its call, never by the trap (the title has
+  // `call [rax+0x30]` then a known trap at 0x2219650). The top frame is code
+  // without unwind data, so the walk reads the return address from `stack`.
+  const uptr bare = reinterpret_cast<uptr>(code_without_unwind_data());
+  REQUIRE(bare != 0);
+  alignas(16) u64 stack[64] = {};
+  stack[0] = here;
+  Fake returning(0x80000003, bare);
+  returning.context.Rsp = reinterpret_cast<uptr>(&stack[0]);
+  const std::string to_trap = handled(returning);
   crash::set_known_sites({});
   crash::set_title_image(0);
   CHECK(has(at_trap, "  [title]  known cause: tests.trap\n"));
   CHECK(!has(past_trap, "tests.trap"));
   CHECK(has(past_trap, "  [title]  tests.known_function+0x"));
+  const usize caller = to_trap.find("\n  #1  ");
+  REQUIRE(caller != std::string::npos);
+  const std::string_view caller_line =
+      std::string_view(to_trap).substr(caller + 1, to_trap.find('\n', caller + 1) - caller - 1);
+  CHECK(has(caller_line, "  [title]  tests.known_function+0x"));
+  CHECK(!has(to_trap, "tests.trap"));
   CHECK(has(out, "  [title]  tests.known_function+0x"));
   CHECK(!has(out, "tests.not_a_function"));
   // A system DLL's frame gets the export its function starts at.
