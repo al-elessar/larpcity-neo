@@ -124,9 +124,6 @@ int wmain(int argc, wchar_t** argv) {
   }
   if (cli->lang && *cli->lang != "en" && *cli->lang != "auto")
     LARP_LOG(Warn, "larp", "--lang: this build has the English texts only", log_arg("lang", std::string_view(*cli->lang)));
-  // This program's path, taken before a mod alias can stand in for it
-  // (nvprofile.rs `own_path`, larp #4313).
-  const std::expected<std::string, std::string> own = app::nvprofile::own_path();
   int code = 0;
   switch (cli->command) {
     case app::Command::Help:
@@ -157,6 +154,9 @@ int wmain(int argc, wchar_t** argv) {
       // As main.rs: the mod alias first, then the driver's shader heap, and
       // after the menu's choices the advisor's check and the mods.
       app::RunArgs run = cli->run;
+      // This program's path, taken before the mod alias can stand in for it
+      // (nvprofile.rs `own_path`, larp #4313).
+      const std::expected<std::string, std::string> own = app::nvprofile::own_path();
       // The mod alias, before anything that can load a mod: a proxy or mod
       // reads the process' name once, in its `DllMain`, so LARP_HOST_NAME
       // (host_name.h) has to be in place by then, or a patch gated on that

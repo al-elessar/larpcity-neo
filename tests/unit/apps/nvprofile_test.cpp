@@ -412,6 +412,10 @@ TEST(nvprofile_lookup_keys_are_full_paths_or_bare_names) {
       {"//server/share/larp.exe", "\\\\server\\share\\larp.exe"},
       {"runner", "runner.exe"},
       {"Larp.EXE", "Larp.EXE"},
+      // A share with no file is a full path to the Rust's Path; a verbatim
+      // UNC prefix needs no share there.
+      {"\\\\server\\share", "\\\\server\\share"},
+      {"\\\\?\\UNC\\server", "\\\\server"},
   };
   for (const auto& [in, want] : keys) {
     const auto key = nv::lookup_name(in);
@@ -422,7 +426,10 @@ TEST(nvprofile_lookup_keys_are_full_paths_or_bare_names) {
   for (const std::string_view bad : {"C:larp.exe"sv, "C:"sv, "\\Games\\larp.exe"sv, "Games\\larp.exe"sv,
                                      "\\\\.\\pipe\\larp"sv, "\\\\?\\GLOBALROOT\\Device\\larp"sv,
                                      "\\\\?\\C:\\Games.\\larp.exe"sv, "\\\\?\\C:\\Games \\larp.exe"sv,
-                                     "foo\0bar.exe"sv, ""sv, "."sv, "\xFF.exe"sv})
+                                     "foo\0bar.exe"sv, ""sv, "."sv, "\xFF.exe"sv,
+                                     // A UNC path without its server or its share is only a root.
+                                     "\\\\"sv, "\\\\server"sv, "\\\\server\\"sv, "\\\\\\share\\x.exe"sv,
+                                     "\\\\server\\\\x.exe"sv})
     CHECK(!nv::lookup_name(bad).has_value());
   // 2047 UTF-16 units fit with the zero after them (the crab is two); 2048 do not.
   const std::string fits = "C:\\" + std::string(2038, 'a') + "\xF0\x9F\xA6\x80.exe";
@@ -440,6 +447,13 @@ TEST(nvprofile_status_names_keep_the_folders) {
   CHECK(*names == std::vector<std::string>({own, "D:\\Games\\larp.exe", "larp.exe"}));
   CHECK(nv::exe_names(own, extra) == std::vector<std::string>({"larp.exe"}));
   CHECK(!nv::status_names(own, std::vector<std::string>{"\\\\.\\pipe\\larp"}).has_value());
+  // status refuses such an `--exe` before it opens a session of the driver's.
+  driver = {};
+  std::string out, warn;
+  const auto refused = nv::status(kApi, own, std::vector<std::string>{"\\\\.\\pipe\\larp"}, out, warn);
+  REQUIRE(!refused.has_value());
+  CHECK(refused.error() == "not a DOS or UNC executable path");
+  CHECK(driver.sessions == 0 && out.empty() && warn.empty());
 }
 
 // `the_effective_match_is_not_replaced_by_the_install_targets_match`.
@@ -542,6 +556,34 @@ TEST(nvprofile_a_profile_by_path_is_the_one_read) {
   out.clear();
   const nv::StartHeap low = nv::startup_heap(kApi, own, out, warn);
   CHECK(low.same_profile && has(nv::heap_advice(low, std::nullopt), "nv-profile --mb 2048"));
+}
+
+// The path in no profile while the bare name is in ours: the path's answer
+// is the one said (the driver's 512 MiB), under the path, with the warning,
+// and the start gives no advice to run `--mb`.
+TEST(nvprofile_a_path_in_no_profile_is_not_read_as_the_bare_names) {
+  const std::string own = "C:\\Games\\larp.exe";
+  const auto missed = [] {
+    driver = {};
+    driver.apps[u"C:\\Games\\larp.exe"] = {};
+    driver.apps[u"larp.exe"] = {kOursByApp, u"larp.exe"};
+    driver.heaps[kOursByApp] = 0x8000'0000u;
+  };
+  missed();
+  std::string out, warn;
+  REQUIRE(nv::status(kApi, own, kNoExtra, out, warn).has_value());
+  CHECK(out == "C:\\Games\\larp.exe: in no profile, shader heap not set (the driver's 512 MiB); lookup "
+               "\"C:\\Games\\larp.exe\"\n");
+  CHECK(has(warn, "C:\\Games\\larp.exe: the basename lookup did not identify the same profile."));
+  missed();
+  out.clear();
+  warn.clear();
+  const nv::StartHeap heap = nv::startup_heap(kApi, own, out, warn);
+  CHECK(heap.read == nv::HeapRead(std::optional<u32>()) && !heap.same_profile);
+  CHECK(out == "nvidia         effective application: in no profile, shader heap not set (the driver's 512 MiB); "
+               "lookup \"C:\\Games\\larp.exe\"\n");
+  CHECK(nv::heap_advice(heap, std::nullopt).empty());
+  CHECK(driver.sets == 0 && driver.saves == 0);
 }
 
 // The start says when it could not read the heap, and reads nothing then.

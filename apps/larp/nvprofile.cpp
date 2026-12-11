@@ -294,8 +294,14 @@ std::expected<std::string, std::string> lookup_name(std::string_view exe) {
     }
   } else if (name.starts_with("\\\\.\\")) {
     return fail("not a DOS or UNC executable path");
-  } else if (name.starts_with("\\\\") || (name.size() > 2 && drive_at(0))) {
-    // A UNC path, or a drive's from its root (`C:` alone is relative): as they are.
+  } else if (name.starts_with("\\\\")) {
+    // A UNC path needs its server and its share: `\\`, `\\server` and
+    // `\\server\` are no more than a root, as the Rust's Path reads them.
+    const usize share = name.find('\\', 2);
+    if (share == 2 || share == std::string::npos || share + 1 == name.size() || name[share + 1] == '\\')
+      return fail("use a full executable path or a bare executable name");
+  } else if (name.size() > 2 && drive_at(0)) {
+    // A drive's path from its root (`C:` alone is relative): as it is.
   } else if (name.empty() || name == "." || name == ".." || name.find_first_of("\\:") != std::string::npos) {
     return fail("use a full executable path or a bare executable name");
   } else if (name.size() < 4 || !equals_ignore_ascii_case(std::string_view(name).substr(name.size() - 4), ".exe")) {
