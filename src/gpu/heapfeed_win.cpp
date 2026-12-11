@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstring>
 #include <format>
+#include <iterator>
 #include <mutex>
 #include <string_view>
 
@@ -184,17 +185,28 @@ void lie_line(f64 frames) {
   if (const auto text = lie_text(c, frames)) log_text(Level::Info, kModule, *text);
 }
 
-// The copies queued, drained for submission `number`, and the card buffer;
-// none where nothing is queued.
-std::optional<std::pair<std::vector<Queued>, Kept>> drain(u64 number) {
+// The first `most` copies queued, drained for submission `number`, and the
+// card buffer; none where nothing is queued. The rest stay queued, ahead of
+// what is queued after.
+std::optional<std::pair<std::vector<Queued>, Kept>> drain(u64 number, usize most = ~usize{0}) {
   std::optional<std::pair<std::vector<Queued>, Kept>> out;
   {
     const std::lock_guard guard(g_feed_mu);
     Feed& feed = g_feed;
     g_queued.store(false, std::memory_order_release);
     if (feed.queued.empty()) return std::nullopt;
-    std::vector<Queued> copies = std::move(feed.queued);
-    feed.queued = {};
+    std::vector<Queued> copies;
+    if (feed.queued.size() <= most) {
+      copies = std::move(feed.queued);
+      feed.queued = {};
+    } else {
+      // Only the rest moves up, not what is taken: a short tail behind a large batch costs little under the lock.
+      const auto cut = feed.queued.begin() + static_cast<std::ptrdiff_t>(most);
+      copies.assign(std::make_move_iterator(feed.queued.begin()), std::make_move_iterator(cut));
+      feed.queued.erase(feed.queued.begin(), cut);
+      // push_queued says so only of an empty queue.
+      g_queued.store(true, std::memory_order_release);
+    }
     take_queued_pieces(copies, [&](std::optional<usize> arena) { feed.staging.taken(arena, number); });
     if (!feed.heap) return std::nullopt;
     out.emplace(std::move(copies), feed.heap->buffer);
@@ -427,6 +439,10 @@ void line(f64 frames) {
 bool queued() noexcept { return g_queued.load(std::memory_order_acquire); }
 
 std::optional<std::pair<std::vector<Queued>, Kept>> take_for_send(u64 number) { return drain(number); }
+
+std::optional<std::pair<std::vector<Queued>, Kept>> take_for_send(u64 number, usize most) {
+  return drain(number, std::max<usize>(most, 1));
+}
 
 void send(u64 number) {
   auto drained = drain(number);

@@ -41,6 +41,7 @@
 #include "larp/gpu/host_buffers.h"
 #include "larp/gpu/host_defer.h"
 #include "larp/gpu/host_scratch.h"
+#include "larp/gpu/query_record.h"
 #include "larp/gpu/list.h"
 #include "larp/gpu/resource.h"
 
@@ -391,6 +392,7 @@ struct HostList {
   // Counts the list in ALIVE[0] while it lives, in LISTS[3] until its first reset.
   mutable host::Counted alive;
   mutable cardzones::OnList zones;  // cardzones.rs's marks of the list and their timestamps
+  mutable query::OnList queries;  // query.rs's occlusion queries of the list (query_record.h)
   // The indirect-work budget: a shader-writable word and the clamp's notes after it, in memory the CPU maps (a
   // reference held, the mapping), asked once; its copy in the card's own memory where the list can zero it
   // (null: none), asked once; the device-local scratch for clamped indirect arguments and its bytes.

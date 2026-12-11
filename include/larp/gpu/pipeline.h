@@ -451,6 +451,11 @@ void render_phases_hooked();
 // graphics pipelines made with nothing asking for them are kept
 // (`keep_graphics_pipelines = on`, LARP_KEEP_GRAPHICS_PIPELINES=1).
 void configure_graphics_pipeline_residency(bool keep);
+// upstream-open/0208 (pipeline.rs note_gameplay_frames / note_non_gameplay_window): the frame meter's word each
+// second, a second of play's frames or a second that was not play (make::note_gameplay_frames). For host-21:
+// MeterCalls' side() answers Side::PipelineGameplayFrames and Side::PipelineNonGameplayWindow with these.
+void note_gameplay_frames(u64 frames) noexcept;
+void note_non_gameplay_window() noexcept;
 // Before the host device is made.
 void prepare_host();
 // At the end of a run: the pipelines' blobs still queued are written, and the

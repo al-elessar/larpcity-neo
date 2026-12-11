@@ -75,6 +75,11 @@ bool opt_skip_untouched_lists() {
   return answer(Flag::OptSkipUntouchedLists, on);
 }
 
+bool opt_copy_feeder() {
+  static const bool on = read("LARP_OPT_COPY_FEEDER", "fed heap copies sent between submissions");
+  return answer(Flag::OptCopyFeeder, on);
+}
+
 namespace detail {
 void force(Flag flag, std::optional<bool> on) noexcept {
   g_forced[static_cast<usize>(flag)].store(on ? (*on ? u8{2} : u8{1}) : u8{0}, std::memory_order_relaxed);

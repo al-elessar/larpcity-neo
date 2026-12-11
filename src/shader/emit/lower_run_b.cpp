@@ -625,6 +625,15 @@ V Lower::host_word(RootType root, u8 slot, u32 dword) {
   return user_at(index);
 }
 
+// lower.rs `user_zero_for`: whether a program of `stage` adds the host's zero
+// to its user-data rows on a host that is NVIDIA's (`nvidia`) or not: on
+// NVIDIA, in the stages of a graphics pipeline (shader::kUserZero); compute
+// programs and other GPUs read their rows as before. (Neo patch upstream/0105.)
+static bool user_zero_for(bool nvidia, HwStage stage) { return nvidia && stage != HwStage::Cs; }
+
+// lower.rs `user_zero_wanted` (its test overrides are not ported).
+static bool user_zero_wanted(HwStage stage) { return user_zero_for(host_nvidia(), stage); }
+
 // User-data dword `index`, loaded in the entry block.
 V Lower::user_at(u32 index) {
   s_.user_data = std::max(s_.user_data, index + 1);
@@ -634,7 +643,21 @@ V Lower::user_at(u32 index) {
   }
   const V h = *user_data_;
   const usize entry = s_.entry;
-  const V row = s_.m.i32_const(index / 4);
+  V row = s_.m.i32_const(index / 4);
+  // The row plus a dword the host sets to 0 (shader::kUserZero, which says why).
+  if (!(user_zero_loading_ || !user_zero_wanted(x_.native.stage))) {
+    V zero;
+    if (user_zero_) {
+      zero = *user_zero_;
+    } else {
+      user_zero_loading_ = true;
+      const V z = host_word(static_cast<RootType>(shader::kUserZero), 0, 0);
+      user_zero_loading_ = false;
+      user_zero_ = z;
+      zero = z;
+    }
+    row = s_.m.bin(entry, Bin::Add, row, zero);
+  }
   const V r = s_.op(entry, "cbufferLoadLegacy.i32", Attr::ReadOnly, s_.t.cbuf_ret, 59, {h, row});
   return s_.m.extract(entry, r, index % 4);
 }
