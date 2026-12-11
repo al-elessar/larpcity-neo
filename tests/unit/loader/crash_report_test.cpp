@@ -357,6 +357,19 @@ TEST(crash_report_names_from_the_tables) {
   const uptr here = known_function();
   const std::optional<u32> start = start_of(here);
   REQUIRE(start.has_value());
+  // The code and the exports the walks below start from, taken before the
+  // stand-ins go in: a REQUIRE that fails between the install and the
+  // restore would leave them installed for the tests after this one.
+  const uptr bare = reinterpret_cast<uptr>(code_without_unwind_data());
+  REQUIRE(bare != 0);
+  const uptr dispatcher =
+      reinterpret_cast<uptr>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "KiUserExceptionDispatcher"));
+  REQUIRE(dispatcher != 0);
+  const uptr thunk = reinterpret_cast<uptr>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "BaseThreadInitThunk"));
+  REQUIRE(thunk != 0);
+  CHECK(crash::detail::pops_machine_frame(dispatcher + 1));
+  CHECK(!crash::detail::pops_machine_frame(here));
+  CHECK(!crash::detail::pops_machine_frame(bare));
   crash::set_title_image(base);
   crash::set_known_sites({
       {*start, crash::SiteKind::Function, "tests.known_function"},
@@ -365,8 +378,7 @@ TEST(crash_report_names_from_the_tables) {
   });
   Fake fake(0x80000003, here);
   const std::string out = handled(fake);
-  Fake elsewhere(0x80000003,
-                 reinterpret_cast<uptr>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "BaseThreadInitThunk")));
+  Fake elsewhere(0x80000003, thunk);
   const std::string system = handled(elsewhere);
   // A trap names its own address, and no address after it.
   crash::set_known_sites({
@@ -380,8 +392,6 @@ TEST(crash_report_names_from_the_tables) {
   // address: it is named by its call, never by the trap (the title has
   // `call [rax+0x30]` then a known trap at 0x2219650). The top frame is code
   // without unwind data, so the walk reads the return address from `stack`.
-  const uptr bare = reinterpret_cast<uptr>(code_without_unwind_data());
-  REQUIRE(bare != 0);
   alignas(16) u64 stack[64] = {};
   stack[0] = here;
   Fake returning(0x80000003, bare);
@@ -395,12 +405,6 @@ TEST(crash_report_names_from_the_tables) {
   // first and Rsp three slots up; every slot holds `here`, so whatever the
   // allocation, the dispatcher's frame is followed by `here` and then a
   // stack pointer outside the stack, which ends the walk.
-  const uptr dispatcher =
-      reinterpret_cast<uptr>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "KiUserExceptionDispatcher"));
-  REQUIRE(dispatcher != 0);
-  CHECK(crash::detail::pops_machine_frame(dispatcher + 1));
-  CHECK(!crash::detail::pops_machine_frame(here));
-  CHECK(!crash::detail::pops_machine_frame(bare));
   // On this thread's stack: the walk stops at a stack pointer outside it.
   alignas(16) u64 records[1024];
   std::fill(std::begin(records), std::end(records), here);
@@ -408,22 +412,47 @@ TEST(crash_report_names_from_the_tables) {
   Fake interrupted(0x80000003, bare);
   interrupted.context.Rsp = reinterpret_cast<uptr>(&records[0]);
   const std::string in_dispatch = handled(interrupted);
+  // A caller's frame whose call is its function's last instruction returns
+  // to the next function's first byte: it is named by the function the call
+  // is in (here an entry one byte below `known_function` stands in for its
+  // end), never by the next one.
+  crash::set_known_sites({
+      {*start - 1, crash::SiteKind::Site, "tests.before_known_function"},
+      {*start, crash::SiteKind::Function, "tests.known_function"},
+  });
+  alignas(16) u64 to_next_stack[64] = {};
+  to_next_stack[0] = base + *start;
+  Fake to_next(0x80000003, bare);
+  to_next.context.Rsp = reinterpret_cast<uptr>(&to_next_stack[0]);
+  const std::string to_next_function = handled(to_next);
+  // The same in a system DLL: a return to an export's first byte is not
+  // named by that export.
+  alignas(16) u64 to_export_stack[64] = {};
+  to_export_stack[0] = thunk;
+  Fake to_export(0x80000003, bare);
+  to_export.context.Rsp = reinterpret_cast<uptr>(&to_export_stack[0]);
+  const std::string to_thunk = handled(to_export);
   crash::set_known_sites({});
   crash::set_title_image(0);
   CHECK(has(at_trap, "  [title]  known cause: tests.trap\n"));
   CHECK(!has(past_trap, "tests.trap"));
   CHECK(has(past_trap, "  [title]  tests.known_function+0x"));
-  const usize caller = to_trap.find("\n  #1  ");
-  REQUIRE(caller != std::string::npos);
-  const std::string_view caller_line =
-      std::string_view(to_trap).substr(caller + 1, to_trap.find('\n', caller + 1) - caller - 1);
+  // A frame's line of a report, empty if it has none.
+  const auto frame_line = [](std::string_view report, std::string_view number) {
+    const usize at = report.find(std::string("\n  ") + std::string(number) + "  ");
+    if (at == std::string_view::npos) return std::string_view();
+    return report.substr(at + 1, report.find('\n', at + 1) - at - 1);
+  };
+  const std::string_view caller_line = frame_line(to_trap, "#1");
   CHECK(has(caller_line, "  [title]  tests.known_function+0x"));
   CHECK(!has(to_trap, "tests.trap"));
-  const usize under = in_dispatch.find("\n  #2  ");
-  REQUIRE(under != std::string::npos);
-  const std::string_view under_line =
-      std::string_view(in_dispatch).substr(under + 1, in_dispatch.find('\n', under + 1) - under - 1);
-  CHECK(has(under_line, "  [title]  known cause: tests.trap"));
+  CHECK(has(frame_line(in_dispatch, "#2"), "  [title]  known cause: tests.trap"));
+  const std::string_view next_line = frame_line(to_next_function, "#1");
+  CHECK(has(next_line, "  [title]  ") && has(next_line, "tests.before_known_function+0x1"));
+  CHECK(!has(next_line, "tests.known_function"));
+  const std::string_view thunk_line = frame_line(to_thunk, "#1");
+  CHECK(has(thunk_line, "  [system]"));
+  CHECK(!has(thunk_line, "BaseThreadInitThunk+0x0"));
   CHECK(has(out, "  [title]  tests.known_function+0x"));
   CHECK(!has(out, "tests.not_a_function"));
   // A system DLL's frame gets the export its function starts at.
