@@ -15,6 +15,9 @@ upstream/0101-ssr-reciprocal-3251.patch
 common/0007-fg-missing-runtime-4191.patch
 # Test 5, upstream #3844 (in #4512; Cache: none): no panic when a table's list before is short of records.
 common/0008-table-list-records-3844.patch
+# Upstream #5145 (Cache: none): a retired staging view's slot is cleared before it is given back, against a
+# GPU page fault (Neo issue #158 fits).
+upstream/0112-descriptor-retired-slots-5145-amd.patch
 
 # Neo own (Test 3.1): the blob writer and the warm manifest.
 common/0005-blob-writer-keeps-up.patch

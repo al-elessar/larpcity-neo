@@ -407,6 +407,7 @@ taken whole from its merged commit, with no switch of Neo's: a correctness fix i
 | `0110-slfg-camera-3838` | #3838, `5ad87b68` (in v1.3.0; on main by #4420) | a driven car's bumper and wheels flicker in DLSS frame generation's generated frames (Neo issue #32): DLSS-G gets the title's camera again | none |
 | `common/0007-fg-missing-runtime-4191` (adapted) | #4191, `f2d29fea` (in v1.3.0; on main by #4420) | the menu's frame generation status says that the generator's runtime (the `fsr` or `dlss` folder) is missing; the play.log lines of the same fix are in `apps/larp/imports.cpp` | none |
 | `common/0008-table-list-records-3844` (adapted) | #3844 (in #4512), `adeaab51` + `fe21e45c` | a panic ("index out of bounds") in `State::stand` that ended the run: a table's list is built whole when the list before is short of records, words or places. Made with `-U1`, the same file for both flavors. The C++ port of `stand` (`gpu/draw_lists.cpp`) must take the same check when it is used at run time | none |
+| `0112-descriptor-retired-slots-5145` (and `-amd`) | #5145, `3fe1d518` | a GPU page fault: a retired staging view's slot of the shader-visible heap went back to the free list still naming the released resource; it is written null first. Neo issue #158 (RX 9070 XT) fits, unconfirmed. The C++ port of `descriptor` (`gpu/descriptor_stage_win.cpp`, `Ended`) must do the same when it is used at run time | none |
 
 **For the release notes.** 0101, 0103, 0105 and 0106 to 0108 change files the shader cache key hashes. They
 are one batch on purpose: the first start of the first Neo build that has them translates every shader again
@@ -420,7 +421,7 @@ apply), `0104` (does not apply to `15c6efcd`), `0105` (NVIDIA-only and does not 
 (they apply as text, but the scoping lists sources by name and was never checked against the files only the
 AMD line has: a source left out of a key would be a stale cache entry, so not carried without that check). `0110` is left out too: DLSS frame
 generation runs on NVIDIA cards only, and `15c6efcd`'s Streamline path has an older shape it does not apply to. Since Test 5 it
-also carries `0111` (#4191, words only) and `0112` (#3844, the same code is there).
+also carries `common/0007` (#4191, words only), `common/0008` (#3844, the same code is there) and `0112-descriptor-retired-slots-5145-amd` (#5145 without its test: `15c6efcd`'s `descriptor/stage.rs` has no test module).
 
 Checked without the game: the whole series applies in order to `06c7b857` and the AMD series to
 `15c6efcd`; both flavors build; the translator's own tests pass on the patched release source (83, the tiled
