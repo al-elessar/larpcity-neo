@@ -15,6 +15,10 @@ upstream/0101-ssr-reciprocal-3251.patch
 common/0007-fg-missing-runtime-4191.patch
 # Test 5, upstream #3844 (in #4512; Cache: none): no panic when a table's list before is short of records.
 common/0008-table-list-records-3844.patch
+# Upstream #5484 and #5538 (Cache: none): UAV barriers before a ray-tracing structure copy, the streamed
+# windows read whole. #5507 does not apply to 15c6efcd.
+upstream/0113-rt-copy-barriers-5484-amd.patch
+upstream/0115-streamed-windows-5538.patch
 
 # Neo own (Test 3.1): the blob writer and the warm manifest.
 common/0005-blob-writer-keeps-up.patch

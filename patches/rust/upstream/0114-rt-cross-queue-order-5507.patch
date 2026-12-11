@@ -1,0 +1,173 @@
+Upstream larp fix carried by Neo: cross-queue ray-tracing structure writes ordered against ray-tracing reads and writes on the other host queue (#5507)
+
+Purpose: Touch::meet decides whether a graphics submission and an async compute submission may run on the card at the same time, from the textures and host-copy ranges both touch. Ray-tracing structures and the positions pool are in neither, so a list that builds, updates or copies structures (rt::record_jobs, rt::copied) could run on one queue while the other traces through them (rt::structure, rt::heap_structures) or writes them too. Upstream saw GPU hangs from this on NVIDIA (Xid 109, context switch timeout) with async compute overlap on; 6 sessions, about 10 hours, ran clean with the change. A list now notes whether it reads or writes ray-tracing structures, and meet orders the two when one writes and the other reads or writes; other compute work still overlaps.
+Roadmap: none (larp #5507): a fix merged in upstream main after the pin. In Test 6's default the title's async compute is off and the compute queue is empty (Neo issue #159, run D), so the order this adds is reached when it is on (LARP_SUBRENDER_WORKERS=5, #159 run E).
+Switch: none of Neo's (on, as upstream: a correctness fix with no switch of its own).
+Quality: none.
+Cache: none (crates/larp-gpu/src/host.rs and rt.rs; no shader and no shader cache file).
+Measured: see 0113-rt-copy-barriers-5484.patch.
+Upstream: larpcity/larp #5507, commit 06f513b8 (2026-12-10), taken whole with `git diff 06f513b8^ 06f513b8`. It needs 0113 (#5484) first: one of its hunks is in the lines #5484 adds.
+Applies-to: release 06c7b857, after 0113 in series.release. Not in the AMD flavor: four of its hunks do not apply to 15c6efcd's host.rs and rt.rs.
+Moves-to-C++: with the port of host and rt. Neo PR #277 (leixner) ports the same order to the C++ host; then this patch is dropped.
+
+diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
+index c24e878d28..e0b31e42d1 100644
+--- a/crates/larp-gpu/src/host.rs
++++ b/crates/larp-gpu/src/host.rs
+@@ -3547,6 +3547,11 @@ pub(crate) struct HostList {
+     /// addresses (from, to), for the order between the host queues
+     /// ([`Touch`]).
+     card_reads: Mutex<Vec<(usize, usize, usize)>>,
++    /// Whether this list recorded ray-tracing traversal reads (`rt::structure`
++    /// or `rt::heap_structures`) or acceleration-structure/positions writes
++    /// (`rt::record_jobs` or `rt::copied`), for cross-queue ordering in [`Touch`].
++    rt_read: std::sync::atomic::AtomicBool,
++    rt_write: std::sync::atomic::AtomicBool,
+     /// What the title's list holds that this host list does not show, as
+     /// [`Repeat`] bits; set when a submission takes it ([`HostList::mark`]).
+     repeat: std::sync::atomic::AtomicU8,
+@@ -5666,6 +5671,10 @@ struct Touch {
+     card: FastSet<usize>,
+     /// The host copies the fills of [`fill_late`] read in the preludes.
+     fills: FastSet<usize>,
++    /// Whether any list in this submission read or wrote host ray-tracing
++    /// acceleration structures / positions pools.
++    rt_read: bool,
++    rt_write: bool,
+     /// The value of its host queue's fence signalled last before its
+     /// lists: its marks (the signals behind its groups,
+     /// [`Host::send_groups`]) and its fence are above it, and no other
+@@ -5684,6 +5693,8 @@ impl Touch {
+             to.entry(shadow).or_default().push((from, end));
+         };
+         for list in runs {
++            t.rt_read |= list.rt_read.load(Ordering::Relaxed);
++            t.rt_write |= list.rt_write.load(Ordering::Relaxed);
+             for (&key, n) in list.named.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+                 t.textures.entry(key).or_insert(TexUse { write: false, bracket: false }).write |= n.write;
+             }
+@@ -5808,6 +5819,11 @@ fn meet(a: &Touch, b: &Touch) -> Shared {
+     if !a.card.is_empty() && !b.card.is_empty() {
+         s.order = true;
+     }
++    // Order cross-queue ray-tracing structure/positions writes against any RT
++    // read or write on the other queue (non-RT compute still overlaps freely).
++    if (a.rt_write && (b.rt_read || b.rt_write)) || (b.rt_write && a.rt_read) {
++        s.order = true;
++    }
+     s.held = a.held.iter().any(|k| b.names(*k)) || b.held.iter().any(|k| a.names(*k));
+     s
+ }
+@@ -8014,6 +8030,8 @@ impl Host {
+                 indirect_args: Mutex::default(),
+                 card_constants: Mutex::default(),
+                 card_reads: Mutex::default(),
++                rt_read: std::sync::atomic::AtomicBool::new(false),
++                rt_write: std::sync::atomic::AtomicBool::new(false),
+                 repeat: std::sync::atomic::AtomicU8::new(0),
+                 hudless: std::sync::atomic::AtomicU64::new(0),
+                 card_fills: Mutex::default(),
+@@ -12114,6 +12132,8 @@ impl HostList {
+         self.pass_state.store(false, Ordering::Relaxed);
+         self.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clear();
+         self.card_reads.lock().unwrap_or_else(|e| e.into_inner()).clear();
++        self.rt_read.store(false, Ordering::Relaxed);
++        self.rt_write.store(false, Ordering::Relaxed);
+         self.repeat.store(0, Ordering::Relaxed);
+         self.hudless.store(0, Ordering::Relaxed);
+         if let Some(c) = self.card_constants.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+@@ -12132,6 +12152,20 @@ impl HostList {
+         }
+     }
+ 
++    /// Notes that this list recorded a ray-tracing traversal read so cross-queue
++    /// submissions carrying RT structure/positions writes are ordered against it.
++    pub(crate) fn note_rt_read(&self) {
++        self.rt_read.store(true, Ordering::Relaxed);
++        self.dirty.store(true, Ordering::Relaxed);
++    }
++
++    /// Notes that this list recorded a ray-tracing structure/positions write so
++    /// cross-queue submissions carrying RT reads or writes are ordered against it.
++    pub(crate) fn note_rt_write(&self) {
++        self.rt_write.store(true, Ordering::Relaxed);
++        self.dirty.store(true, Ordering::Relaxed);
++    }
++
+     /// A command of the title's about to be recorded uses title texture
+     /// `resource`, host copy `copy`, in a way that needs legacy state
+     /// `wanted` (a target, a depth target read or written, a shader's read
+@@ -19070,6 +19104,28 @@ mod lazy_touch_and_submit_tests {
+         );
+     }
+ 
++    #[test]
++    fn meet_orders_cross_queue_rt_writes_without_serializing_non_rt_work() {
++        let none = Touch::default();
++        let read = Touch { rt_read: true, ..Touch::default() };
++        let write = Touch { rt_write: true, ..Touch::default() };
++        let both = Touch { rt_read: true, rt_write: true, ..Touch::default() };
++
++        // RT write meets RT read or RT write in either direction.
++        assert!(meet(&write, &read).order);
++        assert!(meet(&read, &write).order);
++        assert!(meet(&write, &write).order);
++        assert!(meet(&both, &read).order);
++        assert!(meet(&read, &both).order);
++
++        // Concurrent RT reads and non-RT compute still overlap freely.
++        assert!(!meet(&read, &read).order);
++        assert!(!meet(&write, &none).order);
++        assert!(!meet(&none, &write).order);
++        assert!(!meet(&read, &none).order);
++        assert!(!meet(&none, &none).order);
++    }
++
+     fn linear_push_declared(out: &mut Vec<(usize, Vec<(usize, usize)>)>, key: usize, range: (usize, usize)) {
+         match out.iter_mut().find(|(k, _)| *k == key) {
+             Some((_, ranges)) => {
+@@ -19542,6 +19598,8 @@ pub(crate) mod pix_test_support {
+             indirect_args: Mutex::default(),
+             card_constants: Mutex::default(),
+             card_reads: Mutex::default(),
++            rt_read: std::sync::atomic::AtomicBool::new(false),
++            rt_write: std::sync::atomic::AtomicBool::new(false),
+             repeat: std::sync::atomic::AtomicU8::new(0),
+             hudless: std::sync::atomic::AtomicU64::new(0),
+             card_fills: Mutex::default(),
+diff --git a/crates/larp-gpu/src/rt.rs b/crates/larp-gpu/src/rt.rs
+index aab5bea744..42108e00b9 100644
+--- a/crates/larp-gpu/src/rt.rs
++++ b/crates/larp-gpu/src/rt.rs
+@@ -1228,6 +1228,7 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
+         });
+         return None;
+     };
++    list.note_rt_read();
+     let pool = ready.copies.gpu;
+     if let Some(title) = title
+         && let Some(s) = map_read().as_ref().and_then(|m| m.get(&title)).filter(|s| s.top)
+@@ -1863,6 +1864,7 @@ pub(crate) fn heap_structures(list: &HostList, hash: &str) -> bool {
+         count(hash, P_DROPPED);
+         return false;
+     }
++    list.note_rt_read();
+     H[H_DISPATCHES].fetch_add(1, Ordering::Relaxed);
+     // A slot the title wrote with another view since is let go of here.
+     let entries: Vec<(u64, u64)> = heap_slots()
+@@ -2317,6 +2319,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
+             copy_positions.then_some(&ready.copies._pool),
+         );
+         let pre_barriers = pre_targets.map(uav_barrier_for);
++        l.note_rt_write();
+         l.noted_barrier();
+         // SAFETY: an open list; both structures (and the process-lifetime positions pool)
+         // live while the list holds them.
+@@ -3468,6 +3471,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
+     }
+     // SAFETY: an open list; the post-build buffer is new, in the common state.
+     unsafe { l4.ResourceBarrier(&before) };
++    l.note_rt_write();
+     l.used_pipeline("[layer: host ray-tracing builds]");
+     // The copies of the positions, from what the builds read.
+     if !writes.is_empty() {
