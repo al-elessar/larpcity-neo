@@ -101,6 +101,15 @@ bool host_uses_wave32() noexcept {
   return g_host_max_wave.load(std::memory_order_relaxed) == 32;
 }
 
+// lower.rs HOST_NVIDIA (Neo patch upstream/0105).
+namespace {
+std::atomic<bool> g_host_nvidia{false};
+}
+
+void set_host_nvidia(bool nvidia) noexcept { g_host_nvidia.store(nvidia, std::memory_order_relaxed); }
+
+bool host_nvidia() noexcept { return g_host_nvidia.load(std::memory_order_relaxed); }
+
 u32 parse_shader_opt(std::optional<std::string_view> value) noexcept {
   const auto n = parsed(value);
   return n ? *n & kOptAll : kOptAll;

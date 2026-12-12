@@ -62,6 +62,11 @@ using by_hash::rules_for;
 void set_host_max_wave(u32 lanes) noexcept;
 // Whether lowering uses the forms for an adapter limited to 32 lanes.
 [[nodiscard]] bool host_uses_wave32() noexcept;
+// Whether the host GPU is NVIDIA's: its graphics stages add the host's zero to
+// their user-data rows (shader::kUserZero says why; Neo patch upstream/0105).
+void set_host_nvidia(bool nvidia) noexcept;
+// Whether the host GPU is NVIDIA's (set_host_nvidia; false until set).
+[[nodiscard]] bool host_nvidia() noexcept;
 
 namespace detail {
 extern thread_local bool lane_pairs;

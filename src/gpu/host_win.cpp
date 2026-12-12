@@ -18,6 +18,7 @@
 #include "larp/gpu/host_adapter.h"
 #include "larp/gpu/pipeline.h"
 #include "larp/gpu/pipeline_parts.h"
+#include "larp/gpu/pix_module.h"
 #include "larp/gpu/tdr.h"
 #include "larp/shader/emit/emit.h"
 
@@ -125,11 +126,9 @@ i32 real_adapter_by_luid(void* factory, Luid luid, void** out) {
 CreateCalls real_create_calls() noexcept {
   CreateCalls c;
   c.prepare_host = [] { pipeline::prepare_host(); };
-  // pix's load and capture checks, Streamline and the native pipelines' identity have no C++ port yet: until they
-  // do (host-21), nothing of them runs here.
-  c.pix_load = [] {};
-  c.pix_capturing = [] { return false; };
-  c.pix_mark_attached = [] {};
+  c.pix_load = [] { pix::own::load(); };
+  c.pix_capturing = [] { return pix::own::capturing(); };
+  c.pix_mark_attached = [] { pix::own::mark_attached(); };
   c.debug_on = real_debug_on;
   c.gbv_on = real_gbv_on;
   c.dred_on = real_dred_on;

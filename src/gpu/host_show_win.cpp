@@ -28,6 +28,11 @@
 
 namespace larp::gpu::host {
 
+// The accesses the present brackets its textures with are D3D12's own: 0x8 (RENDER_TARGET) for SHADER_RESOURCE gave
+// a plane a COPY_SOURCE layout with render-target access, which the driver crashed on drawing it.
+static_assert(kAccessCopySource == static_cast<u32>(D3D12_BARRIER_ACCESS_COPY_SOURCE));
+static_assert(kAccessShaderResource == static_cast<u32>(D3D12_BARRIER_ACCESS_SHADER_RESOURCE));
+
 namespace {
 
 ShownDesc real_desc(ID3D12Resource* texture) {

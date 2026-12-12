@@ -279,6 +279,8 @@ void fill_lists_hooks() {
   set_present_calls(p);
 
   list::ListHooks l = list::list_hooks();
+  // host::host().is_some(): without it list.rs's host_there() is false, so no title list gets a host list.
+  l.host = [] { return host() != nullptr; };
   l.host_new_list = [](std::string* error) -> list::HostList* {
     Host* const h = host();
     if (h == nullptr) return nullptr;

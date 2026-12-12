@@ -206,6 +206,12 @@ void Meter::frame_at(void* hwnd, i64 now) {
   const f64 fps = fr / secs_f64(elapsed);
   const f64 ms = secs_f64(elapsed) * 1000.0 / fr;
   const f64 draws = static_cast<f64>(drawn_now - drawn) / fr;
+  // (upstream-open/0208) The pipeline maker learns whether these frames were of play.
+  if (draws >= 500.0) {
+    side(Side::PipelineGameplayFrames, fr);
+  } else {
+    side(Side::PipelineNonGameplayWindow, 0);
+  }
   since = now;
   frames = 0;
   drawn = drawn_now;
@@ -378,6 +384,8 @@ void Meter::frame_at(void* hwnd, i64 now) {
     if (table().video_memory_groups)
       if (const auto groups = table().video_memory_groups()) say(Level::Info, card_memory_line(*groups));
     side(Side::ReflexLine, 0);
+    // (upstream-open/0207)
+    side(Side::RecordPriorityLine, 0);
     side(Side::CardzonesReport, 0);
     side(Side::MemoryLine, 0);
     side(Side::EveryReport, 0);
