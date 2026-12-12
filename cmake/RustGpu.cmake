@@ -327,7 +327,8 @@ endif()
 # mimalloc and libopus (apps/larp/native_runtime.h), the Agility SDK as the Rust build has it (apps/larp/agility.cpp).
 if(LARP_CPP_GPU AND NOT LARP_RUST_GPU AND TARGET larp)
   include(${CMAKE_CURRENT_LIST_DIR}/NativeRuntime.cmake)
-  target_sources(larp PRIVATE apps/larp/layer_cpp.cpp apps/larp/native_runtime.cpp apps/larp/agility.cpp)
+  target_sources(larp PRIVATE apps/larp/layer_cpp.cpp apps/larp/native_runtime.cpp apps/larp/agility.cpp
+    apps/larp/agility_pe.cpp)
   # LARP_RUST_SRC_RELEASE: the C++ host writes the `larp build` line itself (gpu/host.cpp), as the released layer.
   target_compile_definitions(larp PRIVATE LARP_CPP_GPU LARP_GPU_LAYER LARP_RUST_SRC_RELEASE)
   target_link_libraries(larp PRIVATE larp_mimalloc opus)
