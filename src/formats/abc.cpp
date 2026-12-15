@@ -40,19 +40,21 @@ void put_u30(std::vector<u8>& out, u32 value) {
   }
 }
 
+std::optional<u32> read_u30(std::span<const u8> bytes, usize& at) {
+  u32 value = 0;
+  for (u32 shift = 0; shift < 35; shift += 7) {
+    if (at >= bytes.size()) return std::nullopt;
+    const u8 byte = bytes[at++];
+    if (shift == 28 && (byte & 0xFC) != 0) return std::nullopt;
+    value |= static_cast<u32>(byte & 0x7F) << shift;
+    if ((byte & 0x80) == 0) return value;
+  }
+  return std::nullopt;
+}
+
 std::optional<std::vector<u8>> rename_asset_classes(std::span<const u8> body,
                                                     std::span<const std::span<const u8>> names) {
-  const auto uint = [&body](usize& at) -> std::optional<u32> {
-    u32 value = 0;
-    for (u32 shift = 0; shift < 35; shift += 7) {
-      if (at >= body.size()) return std::nullopt;
-      const u8 byte = body[at++];
-      if (shift == 28 && (byte & 0xF0) != 0) return std::nullopt;
-      value |= static_cast<u32>(byte & 0x7F) << shift;
-      if ((byte & 0x80) == 0) return value;
-    }
-    return std::nullopt;
-  };
+  const auto uint = [&body](usize& at) { return read_u30(body, at); };
   // What is left of the body from `at` on, none past its end.
   const auto left = [&body](usize at) -> usize { return at < body.size() ? body.size() - at : 0; };
   if (body.size() < 4) return std::nullopt;

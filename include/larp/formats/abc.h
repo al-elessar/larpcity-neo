@@ -26,6 +26,10 @@ namespace larp::abc {
 /// An ABC variable-length unsigned integer.
 void put_u30(std::vector<u8>& out, u32 value);
 
+/// The U30 at `at` of `bytes`, `at` moved past it; nullopt when it runs past
+/// the end or sets a bit above the 30-bit limit (upstream larp #5575).
+[[nodiscard]] std::optional<u32> read_u30(std::span<const u8> bytes, usize& at);
+
 /// `body` (a `DoABC` tag body of ABC 46.16) with each package-qualified
 /// QName of `names` (full names, `package.Name`) renamed `LarpStored_Name`.
 /// Only the local name changes; all other multinames, pool indices and

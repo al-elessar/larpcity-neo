@@ -85,6 +85,16 @@ TEST(abc_u30_takes_seven_bits_a_byte_low_first) {
   CHECK((out == Bytes{0x00, 0x7F, 0x80, 0x01, 0xFF, 0x7F, 0x80, 0x80, 0x01}));
 }
 
+TEST(abc_u30_reader_rejects_bits_above_the_30_bit_limit) {
+  usize at = 0;
+  const Bytes widest = {0xFF, 0xFF, 0xFF, 0xFF, 0x03};
+  CHECK(abc::read_u30(widest, at) == std::optional<u32>(0x3FFF'FFFF));
+  CHECK(at == widest.size());
+  at = 0;
+  const Bytes too_wide = {0xFF, 0xFF, 0xFF, 0xFF, 0x04};
+  CHECK(!abc::read_u30(too_wide, at).has_value());
+}
+
 TEST(abc_a_sprite_asset_class_is_compiled_as_the_titles_own_are) {
   abc::Abc made;
   REQUIRE(made.sprite_asset("platform_keys.input_icons.Main_Button_33").has_value());
