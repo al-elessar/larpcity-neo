@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "check.h"
+#include "larp/core/cpu.h"
 #include "larp/gpu/descriptor.h"
 #include "larp/gpu/formats.h"
 #include "larp/gpu/frame.h"
@@ -182,6 +183,53 @@ void frames(u32 n) {
 }
 
 }  // namespace
+
+namespace {
+tx::PlacedFootprint footprint_at(u64 offset, u32 row_pitch, u32 depth) {
+  tx::PlacedFootprint f;
+  f.offset = offset;
+  f.row_pitch = row_pitch;
+  f.depth = depth;
+  return f;
+}
+}  // namespace
+
+// mips.rs's unsent_image_uses_upload_footprints_in_level_order (#4448): the
+// level's pieces keep their order and take the detiling's offsets and
+// pitches; a subresource the detiling did not put is named.
+TEST(gpu_mips_an_unsent_image_uses_the_upload_footprints_in_level_order) {
+  std::vector<std::pair<u32, tx::PlacedFootprint>> level{{2, footprint_at(0, 2, 1)}, {6, footprint_at(4, 2, 1)}};
+  const std::vector<std::pair<u32, tx::PlacedFootprint>> copies{{6, footprint_at(0, 3, 1)}, {2, footprint_at(8, 4, 1)}};
+  CK(!md::upload_footprints(level, copies).has_value());
+  CK(level[0].first == 2 && level[0].second.offset == 8 && level[0].second.row_pitch == 4);
+  CK(level[1].first == 6 && level[1].second.offset == 0 && level[1].second.row_pitch == 3);
+  const u8 mapped[] = {21, 22, 0, 23, 24, 0, 0, 0, 11, 12, 0, 0, 13, 14};
+  CK(md::tight_upload(mapped, level, 2, 2, false) == std::vector<u8>{11, 12, 13, 14, 21, 22, 23, 24});
+  CK(md::upload_footprints(level, std::span(copies).first(1)) == std::optional<u32>{2});
+}
+
+// mips.rs's upload_rows_keep_slice_order_and_exclude_padding (#6555): the
+// rows of each piece in the pieces' order, without the pitch's padding, for
+// aligned and unaligned offsets and pitches, and the streaming loads (when
+// the CPU has AVX2) give the same bytes.
+TEST(gpu_mips_upload_rows_keep_the_slice_order_and_leave_out_the_padding) {
+  struct alignas(32) Mapped {
+    u8 bytes[512];
+  } mapped{};
+  for (usize i = 0; i < sizeof mapped.bytes; ++i) mapped.bytes[i] = static_cast<u8>(i ^ (i >> 4));
+  const bool avx2 = larp::cpu::features().avx2;
+  for (const auto [offset, pitch] : {std::pair<u64, u32>{32, 96}, {33, 96}, {32, 97}}) {
+    const std::vector<std::pair<u32, tx::PlacedFootprint>> parts{{5, footprint_at(256 + offset, pitch, 2)},
+                                                                 {1, footprint_at(offset, pitch, 2)}};
+    for (const u32 width : {31u, 32u, 49u, 64u, 81u}) {
+      std::vector<u8> expected;
+      for (const u64 at : {256 + offset, 256 + offset + pitch, offset, offset + pitch})
+        expected.insert(expected.end(), mapped.bytes + at, mapped.bytes + at + width);
+      CK(md::tight_upload(mapped.bytes, parts, 1, width, false) == expected);
+      CK(md::tight_upload(mapped.bytes, parts, 1, width, avx2) == expected);
+    }
+  }
+}
 
 TEST(gpu_mips_the_mip_ceiling_scales_with_the_target_and_honours_explicit_limits) {
   constexpr u64 kMib = u64{1} << 20;

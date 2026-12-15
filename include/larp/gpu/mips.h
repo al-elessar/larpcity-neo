@@ -313,6 +313,21 @@ struct Pieces {
 };
 [[nodiscard]] Pieces pieces_in(const tex::Layout& layout, u32 shift, std::pair<u32, u32> fresh, u64 offset, u64 len);
 
+// A level's pieces `parts` with each footprint replaced by the one the
+// detiling put that subresource at in the upload memory (`copies`), in
+// `parts`' order (mips.rs's upload_footprints). The subresource `copies` lacks,
+// if one does (`parts` is then partly replaced).
+[[nodiscard]] std::optional<u32> upload_footprints(std::span<std::pair<u32, texevents::PlacedFootprint>> parts,
+                                                   std::span<const std::pair<u32, texevents::PlacedFootprint>> copies);
+// The pieces `parts` (footprints from `base`) as one plain image, read from
+// upload memory, which is write-combined: per piece, per depth slice, `rows`
+// rows of `row_bytes` (mips.rs's tight_upload). With `avx2`, rows of 32 bytes
+// or more that all start on 32 bytes are read with streaming loads, which do
+// not stall on such memory as ordinary reads can.
+[[nodiscard]] std::vector<u8> tight_upload(const u8* base,
+                                           std::span<const std::pair<u32, texevents::PlacedFootprint>> parts, u32 rows,
+                                           u32 row_bytes, bool avx2);
+
 // What there is now: handles that live, buffers waiting for bytes, textures
 // of the store and those of them kept.
 struct Sizes {

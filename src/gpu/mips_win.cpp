@@ -2,6 +2,7 @@
 
 #include <windows.h>
 #include <d3d12.h>
+#include <immintrin.h>
 
 #include <algorithm>
 #include <atomic>
@@ -16,6 +17,7 @@
 #include <set>
 #include <string>
 
+#include "larp/core/cpu.h"
 #include "larp/core/log.h"
 #include "larp/gpu/descriptor.h"
 #include "larp/gpu/formats.h"
@@ -985,6 +987,46 @@ namespace detail {
 
 u64 wrong(usize kind) noexcept { return kind < kPremises ? g_wrong[kind].load(std::memory_order_relaxed) : 0; }
 
+std::optional<u32> upload_footprints(std::span<std::pair<u32, PlacedFootprint>> parts,
+                                     std::span<const std::pair<u32, PlacedFootprint>> copies) {
+  for (auto& [sub, footprint] : parts) {
+    const auto found = std::find_if(copies.begin(), copies.end(), [sub](const auto& c) { return c.first == sub; });
+    if (found == copies.end()) return sub;
+    footprint = found->second;
+  }
+  return std::nullopt;
+}
+
+std::vector<u8> tight_upload(const u8* base, std::span<const std::pair<u32, PlacedFootprint>> parts, u32 rows,
+                             u32 row_bytes, bool avx2) {
+  const bool aligned = std::all_of(parts.begin(), parts.end(), [base](const auto& p) {
+    return (reinterpret_cast<uptr>(base + p.second.offset) & 31) == 0 && p.second.row_pitch % 32 == 0;
+  });
+  if (!avx2 || row_bytes < 32 || !aligned) return tight(base, parts, rows, row_bytes);
+  usize all = 0;
+  for (const auto& [sub, f] : parts) all += usize{f.depth} * rows * row_bytes;
+  std::vector<u8> out(all);
+  u8* to = out.data();
+  const usize whole = row_bytes - row_bytes % 32;
+  // MFENCE first: write-combined stores still pending are drained before
+  // MOVNTDQA reads the memory. Each aligned load stays within its row; the
+  // tail of a row is copied as it is.
+  _mm_mfence();
+  for (const auto& [sub, f] : parts) {
+    for (usize row = 0; row < usize{f.depth} * rows; ++row) {
+      const u8* const from = base + f.offset + row * f.row_pitch;
+      for (usize at = 0; at < whole; at += 32) {
+        const __m256i v = _mm256_stream_load_si256(reinterpret_cast<const __m256i*>(from + at));
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(to + at), v);
+      }
+      std::memcpy(to + whole, from + whole, row_bytes - whole);
+      to += row_bytes;
+    }
+  }
+  _mm_mfence();
+  return out;
+}
+
 std::pair<usize, bool> cover(std::map<usize, usize>& landed, usize from, usize to) {
   usize start = from, end = to, before = 0;
   bool twice = false;
@@ -1714,6 +1756,14 @@ void sent(u64 handle) {
 std::optional<CpuImage> level_image(u64 handle, u32 level) {
   std::shared_ptr<Hosted> hosted;
   Plan p;
+  // The upload memory a level not yet sent is read from, outside the lock
+  // (mips.rs, #4448): the reference keeps the buffer and its mapping even if
+  // the handle is sent or released meanwhile, and the cut is not written
+  // again (its arena only grows, and the detiling ended before the cut was
+  // handed out).
+  texevents::ResourceRef upload;
+  const u8* upload_base = nullptr;
+  bool from_upload = false;
   {
     const std::lock_guard lock(g_mu);
     usize why = 0;
@@ -1746,30 +1796,27 @@ std::optional<CpuImage> level_image(u64 handle, u32 level) {
     p = std::move(*made);
     if (l.unsent) {
       // Each piece where the detiling put it.
-      std::vector<std::pair<u32, PlacedFootprint>> at;
-      at.reserve(p.parts.size());
-      for (const auto& [sub, unused] : p.parts) {
-        const auto found = std::find_if(l.unsent->copies.begin(), l.unsent->copies.end(),
-                                        [sub](const auto& c) { return c.first == sub; });
-        if (found == l.unsent->copies.end()) {
-          const u32 lacking = sub;
-          premise(kNotRead, [&] {
-            return fmt("level %u of loaded handle %#llx asked for: subresource %u was not detiled", level, ull(handle),
-                       lacking);
-          });
-          return std::nullopt;
-        }
-        at.emplace_back(sub, found->second);
+      if (const std::optional<u32> lacking = detail::upload_footprints(p.parts, l.unsent->copies)) {
+        premise(kNotRead, [&] {
+          return fmt("level %u of loaded handle %#llx asked for: subresource %u was not detiled", level, ull(handle),
+                     *lacking);
+        });
+        return std::nullopt;
       }
-      // (The upload memory's mapping holds each footprint: the buffer is
-      // kept under the lock held here.)
-      return p.image(tight(l.unsent->base, at, p.rows, p.row_bytes));
-    }
-    if (!l.sent) {
+      upload = l.unsent->buffer;
+      upload_base = l.unsent->base;
+      from_upload = true;
+    } else if (!l.sent) {
       premise(kNotRead, [&] { return fmt("level %u of loaded handle %#llx asked for: it had no upload memory", level, ull(handle)); });
       return std::nullopt;
+    } else {
+      hosted = r->shown->hosted;
     }
-    hosted = r->shown->hosted;
+  }
+  if (from_upload) {
+    std::vector<u8> bytes = detail::tight_upload(upload_base, p.parts, p.rows, p.row_bytes, larp::cpu::features().avx2);
+    upload = {};
+    return p.image(std::move(bytes));
   }
   std::vector<u8> got;
   ID3D12Resource* const texture = hosted->made();
