@@ -137,8 +137,19 @@ TEST(gfx_a_tag_past_its_range_is_refused) {
   CHECK(!gfx::tags(huge, 0, huge.size()).has_value());
   // A range that starts past its end, or ends past the bytes.
   CHECK(!gfx::tags(bytes, 3, 2).has_value());
-  CHECK(!gfx::tags(bytes, 0, bytes.size() + 1).has_value());
-  CHECK(gfx::tags(bytes, 0, bytes.size()).has_value());
+  const Bytes ended = cat({bytes, tag(gfx::END, {})});
+  CHECK(!gfx::tags(ended, 0, ended.size() + 1).has_value());
+  CHECK(gfx::tags(ended, 0, ended.size()).has_value());
+}
+
+TEST(gfx_malformed_end_tags_are_refused) {
+  const Bytes missing_end = movie({tag(gfx::DEFINE_SPRITE, {1, 2, 3, 4})});
+  const Bytes end_with_body = movie({tag(gfx::END, {0})});
+  CHECK(!Movie::parse(missing_end).has_value());
+  CHECK(!Movie::parse(end_with_body).has_value());
+  // A range of tags without its end tag.
+  const Bytes no_end = tag(gfx::DEFINE_SPRITE, {1, 2, 3});
+  CHECK(!gfx::tags(no_end, 0, no_end.size()).has_value());
 }
 
 TEST(gfx_bytes_that_are_no_movie_are_not_parsed) {
@@ -213,8 +224,8 @@ TEST(gfx_a_shape_gives_its_bounds_and_solid_colour) {
 
 TEST(gfx_a_shape_tag_too_short_for_an_id_names_no_shape) {
   // The empty shape's id would otherwise be read from the next tag's
-  // header, which reads as 7.
-  const Bytes m = movie({tag(gfx::DEFINE_SHAPE_3, {}), tag(gfx::END, {0, 0, 0, 0, 0, 0, 0})});
+  // header, which reads as 0.
+  const Bytes m = movie({tag(gfx::DEFINE_SHAPE_3, {}), tag(gfx::END, {})});
   const auto parsed = Movie::parse(m);
   REQUIRE(parsed.has_value());
   CHECK(parsed->shape_counts().empty());

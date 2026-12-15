@@ -167,8 +167,9 @@ struct Tag {
 };
 
 /// The tags in `start..end` of `bytes`, up to and including the first end
-/// tag. nullopt when the range is out of bounds (including `start > end`) or
-/// a tag runs past the range.
+/// tag. nullopt when the range is out of bounds (including `start > end`), a
+/// tag runs past the range, or no end tag (with an empty body) appears in the
+/// range (upstream larp #5233).
 [[nodiscard]] std::optional<std::vector<Tag>> tags(std::span<const u8> bytes, usize start, usize end);
 
 /// Whether `header` starts an uncompressed movie `len` bytes long.

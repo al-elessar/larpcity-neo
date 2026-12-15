@@ -187,6 +187,7 @@ std::optional<std::vector<Tag>> tags(std::span<const u8> bytes, usize start, usi
   if (start > end || end > bytes.size()) return std::nullopt;
   std::vector<Tag> found;
   usize at = start;
+  bool ended = false;
   while (at < end) {
     const std::optional<u16> head = u16_at(bytes, at);
     if (!head) return std::nullopt;
@@ -205,9 +206,14 @@ std::optional<std::vector<Tag>> tags(std::span<const u8> bytes, usize start, usi
     const std::optional<usize> tag_end = checked_add(body, len);
     if (!tag_end || *tag_end > end) return std::nullopt;
     found.push_back(Tag{.code = code, .start = at, .body_start = body, .body_end = *tag_end});
-    if (code == END) break;
+    if (code == END) {
+      if (body != *tag_end) return std::nullopt;
+      ended = true;
+      break;
+    }
     at = *tag_end;
   }
+  if (!ended) return std::nullopt;
   return found;
 }
 
