@@ -278,24 +278,38 @@ std::optional<std::vector<Sprite>> Movie::sprites() const {
   return found;
 }
 
+namespace {
+
+/// A table of a count, then a character id and a NUL-ended name each, as
+/// `SymbolClass`, `ExportAssets` and (after their URL) the imports hold
+/// them; the names without their NUL. nullopt when the table is cut short.
+std::optional<std::vector<std::pair<u16, std::span<const u8>>>> name_table(std::span<const u8> body) {
+  std::vector<std::pair<u16, std::span<const u8>>> found;
+  const std::optional<u16> count = u16_at(body, 0);
+  if (!count) return std::nullopt;
+  std::span<const u8> rest = body.subspan(2);
+  for (u16 i = 0; i < *count; ++i) {
+    const std::optional<u16> id = u16_at(rest, 0);
+    if (!id) return std::nullopt;
+    const std::span<const u8> named = rest.subspan(2);
+    const auto nul = std::ranges::find(named, u8{0});
+    if (nul == named.end()) return std::nullopt;
+    const usize end = static_cast<usize>(nul - named.begin());
+    found.emplace_back(*id, named.first(end));
+    rest = named.subspan(end + 1);
+  }
+  return found;
+}
+
+}  // namespace
+
 std::optional<std::vector<std::pair<u16, std::span<const u8>>>> Movie::classes() const {
   std::vector<std::pair<u16, std::span<const u8>>> found;
   for (const Tag& tag : tags_) {
     if (tag.code != SYMBOL_CLASS) continue;
-    const std::span<const u8> body = body_of(bytes_, tag);
-    const std::optional<u16> count = u16_at(body, 0);
-    if (!count) return std::nullopt;
-    std::span<const u8> rest = body.subspan(2);
-    for (u16 i = 0; i < *count; ++i) {
-      const std::optional<u16> id = u16_at(rest, 0);
-      if (!id) return std::nullopt;
-      const std::span<const u8> named = rest.subspan(2);
-      const auto nul = std::ranges::find(named, u8{0});
-      if (nul == named.end()) return std::nullopt;
-      const usize end = static_cast<usize>(nul - named.begin());
-      found.emplace_back(*id, named.first(end));
-      rest = named.subspan(end + 1);
-    }
+    const auto table = name_table(body_of(bytes_, tag));
+    if (!table) return std::nullopt;
+    found.insert(found.end(), table->begin(), table->end());
   }
   return found;
 }
@@ -385,14 +399,31 @@ std::optional<std::span<const u8>> Movie::defined(u16 code, u16 id) const {
 std::optional<u16> Movie::highest_character() const {
   u16 highest = 0;
   for (const Tag& tag : tags_) {
-    if (tag.code != DEFINE_SHAPE_3 && tag.code != DEFINE_SPRITE && tag.code != DEFINE_BUTTON &&
-        tag.code != DEFINE_BUTTON_2)
-      continue;
+    if (std::ranges::find(DEFINES, tag.code) == DEFINES.end()) continue;
     if (const std::optional<u16> id = u16_at(body_of(bytes_, tag), 0)) highest = std::max(highest, *id);
   }
-  const std::optional<std::vector<std::pair<u16, std::span<const u8>>>> named = classes();
-  if (!named) return std::nullopt;
-  for (const auto& [id, name] : *named) highest = std::max(highest, id);
+  for (const Tag& tag : tags_) {
+    std::span<const u8> table = body_of(bytes_, tag);
+    switch (tag.code) {
+      case SYMBOL_CLASS:
+      case EXPORT_ASSETS: break;
+      // A URL, then (for the second form) two reserved bytes.
+      case IMPORT_ASSETS:
+      case IMPORT_ASSETS_2: {
+        const auto nul = std::ranges::find(table, u8{0});
+        if (nul == table.end()) return std::nullopt;
+        const usize url = static_cast<usize>(nul - table.begin()) + 1;
+        const usize skip = url + (tag.code == IMPORT_ASSETS_2 ? 2 : 0);
+        if (skip > table.size()) return std::nullopt;
+        table = table.subspan(skip);
+        break;
+      }
+      default: continue;
+    }
+    const auto named = name_table(table);
+    if (!named) return std::nullopt;
+    for (const auto& [id, name] : *named) highest = std::max(highest, id);
+  }
   return highest;
 }
 

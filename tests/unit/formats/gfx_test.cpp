@@ -1,8 +1,10 @@
 // UI movies (larp/formats/gfx.h): the tests of the released Rust build's
 // larp-formats gfx.rs (06c7b857), on hand-built movies.
+#include <algorithm>
 #include <array>
 #include <initializer_list>
 #include <limits>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -409,6 +411,46 @@ TEST(gfx_a_header_names_a_movie_of_its_own_length) {
   CHECK(gfx::names_movie(header, 32));
   CHECK(!gfx::names_movie(header, 31));
   CHECK(!gfx::names_movie(compressed, 32));
+}
+
+TEST(gfx_sprite_copies_take_ids_no_character_of_the_movie_has) {
+  // A shape (1) placed by a sprite (2), to copy.
+  const Bytes icons_bytes = movie({
+      tag(gfx::DEFINE_SHAPE_3, {1, 0, 0}),
+      long_tag(gfx::DEFINE_SPRITE, cat({{2, 0, 1, 0}, tag(gfx::PLACE_OBJECT_2, {0b10, 1, 0, 1, 0}), tag(gfx::END, {})})),
+      tag(gfx::END, {}),
+  });
+  const auto icons = Movie::parse(icons_bytes);
+  REQUIRE(icons.has_value());
+  // Characters of kinds other than shapes, sprites and buttons, and one
+  // only imported, with ids above every shape and sprite.
+  const Bytes base = movie({
+      tag(gfx::DEFINE_SHAPE_3, {1, 0, 0}),
+      tag(37, {3, 0, 0}),  // DefineEditText
+      tag(36, {4, 0, 5}),  // DefineBitsLossless2
+      tag(gfx::IMPORT_ASSETS_2, cat({text("fonts.gfx"), {0, 1, 0, 1, 0, 5, 0}, text("$Font"), {0}})),
+      tag(gfx::SHOW_FRAME, {}),
+      tag(gfx::END, {}),
+  });
+  const gfx::SpriteCopy copy{.from = &*icons, .sprite = 2, .class_name = text("a.B")};
+  const auto parsed = Movie::parse(base);
+  REQUIRE(parsed.has_value());
+  const auto combined_bytes = parsed->with_sprite_copies(std::span(&copy, 1), {});
+  REQUIRE(combined_bytes.has_value());
+  const auto combined = Movie::parse(*combined_bytes);
+  REQUIRE(combined.has_value());
+  std::vector<u16> fresh;
+  for (const u16 code : {gfx::DEFINE_SHAPE_3, gfx::DEFINE_SPRITE}) {
+    for (const Tag& t : combined->tags()) {
+      if (t.code == code) fresh.push_back(static_cast<u16>((*combined_bytes)[t.body_start] |
+                                                           ((*combined_bytes)[t.body_start + 1] << 8)));
+    }
+  }
+  // The base's own shape first.
+  REQUIRE(fresh.size() == 3);
+  fresh.erase(fresh.begin());
+  // New ids that reuse none of 3, 4 or 5.
+  CHECK(std::ranges::all_of(fresh, [](u16 id) { return id > 5; }));
 }
 
 TEST(gfx_truncated_movie_and_sprite_headers_are_refused) {

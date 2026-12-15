@@ -32,7 +32,14 @@ inline constexpr u16 DEFINE_SPRITE = 39;
 inline constexpr u16 PLACE_OBJECT_3 = 70;
 inline constexpr u16 SYMBOL_CLASS = 76;
 inline constexpr u16 EXPORT_ASSETS = 56;
+inline constexpr u16 IMPORT_ASSETS = 57;
+inline constexpr u16 IMPORT_ASSETS_2 = 71;
 inline constexpr u16 DO_ABC = 82;
+/// The tags whose body starts with the id of the character they define:
+/// shapes, morph shapes, bitmaps, fonts, texts, edit texts, sounds,
+/// buttons, sprites, video streams and binary data (upstream larp #5339).
+inline constexpr std::array<u16, 25> DEFINES = {2,  6,  7,  10, 11, 14, 20, 21, 22, 32, 33, 34, 35,
+                                                36, 37, 39, 46, 48, 60, 75, 83, 84, 87, 90, 91};
 
 /// The bytes of a movie's header: `GFX`, a version and the movie's length.
 inline constexpr usize HEADER_BYTES = 8;
@@ -258,8 +265,8 @@ class Movie {
   /// the character `id`; nullopt when there is none or more than one.
   [[nodiscard]] std::optional<std::span<const u8>> defined(u16 code, u16 id) const;
 
-  /// The highest character id the movie defines or names in a class or
-  /// export table.
+  /// The highest character id the movie defines, imports, or names in a
+  /// class or export table. nullopt when a table is cut short.
   [[nodiscard]] std::optional<u16> highest_character() const;
 
   std::span<const u8> bytes_;
