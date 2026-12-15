@@ -453,6 +453,27 @@ TEST(gfx_sprite_copies_take_ids_no_character_of_the_movie_has) {
   CHECK(std::ranges::all_of(fresh, [](u16 id) { return id > 5; }));
 }
 
+TEST(gfx_a_short_placement_does_not_take_a_shape_from_the_tag_after_it) {
+  // Each placement's body ends before its character. The next tag's header
+  // (DefineShape3, length 8) reads as shape 2056, which the movie defines,
+  // so reading past the placement would copy that shape and write the new
+  // id over the next tag's header.
+  const Bytes next = tag(gfx::DEFINE_SHAPE_3, {0x08, 0x08, 0, 0, 0, 0, 0, 0});
+  for (const Bytes& placement : {tag(gfx::PLACE_OBJECT, {}), tag(gfx::PLACE_OBJECT_2, {0b10, 1, 0})}) {
+    const Bytes own = cat({placement, next, tag(gfx::END, {})});
+    const Bytes sprite = cat({{5, 0, 1, 0}, own});
+    const Bytes bytes = movie({
+        tag(gfx::DEFINE_SHAPE_3, {0x08, 0x08, 0, 0, 0, 0, 0, 0}),
+        tag(gfx::DEFINE_SPRITE, sprite),
+        tag(gfx::END, {}),
+    });
+    const auto parsed = Movie::parse(bytes);
+    REQUIRE(parsed.has_value());
+    const gfx::SpriteCopy copy{.from = &*parsed, .sprite = 5, .class_name = text("a.B")};
+    CHECK(!parsed->with_sprite_copies(std::span(&copy, 1), {}).has_value());
+  }
+}
+
 TEST(gfx_truncated_movie_and_sprite_headers_are_refused) {
   // 9 bytes: valid magic and header length (9), a field width of 0, so the
   // first tag would be at 13, past the end.

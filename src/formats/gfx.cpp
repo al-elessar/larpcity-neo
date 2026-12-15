@@ -453,21 +453,25 @@ std::optional<std::vector<u8>> Movie::with_sprite_copies(std::span<const SpriteC
     const std::optional<std::vector<Tag>> own = gfx::tags(*body, 4, body->size());
     if (!own) return std::nullopt;
     for (const Tag& tag : *own) {
-      usize at = 0;
+      // The character is read from the placement's own body, as placements()
+      // reads it, never from the tag after it (upstream larp #5332).
+      const std::span<const u8> placed = body_of(*body, tag);
+      usize field = 0;
       switch (tag.code) {
-        case PLACE_OBJECT: at = tag.body_start; break;
+        case PLACE_OBJECT: field = 0; break;
         case PLACE_OBJECT_2:
-          if (tag.body_start >= body->size()) return std::nullopt;
-          if (((*body)[tag.body_start] & PLACE_NAMES_CHARACTER) == 0) continue;
-          at = tag.body_start + 3;
+          if (placed.empty()) return std::nullopt;
+          if ((placed[0] & PLACE_NAMES_CHARACTER) == 0) continue;
+          field = 3;
           break;
         case PLACE_OBJECT_3:
         case DEFINE_BUTTON:
         case DEFINE_BUTTON_2: return std::nullopt;
         default: continue;
       }
-      const std::optional<u16> shape_id = u16_at(*body, at);
+      const std::optional<u16> shape_id = u16_at(placed, field);
       if (!shape_id) return std::nullopt;
+      const usize at = tag.body_start + field;
       u16 fresh = 0;
       if (const auto known = renamed.find(*shape_id); known != renamed.end()) {
         fresh = known->second;
