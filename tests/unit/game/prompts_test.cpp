@@ -17,6 +17,7 @@
 
 #include "check.h"
 #include "larp/core/pad.h"
+#include "larp/formats/abc.h"
 #include "larp/game/prompts.h"
 
 using namespace larp;
@@ -534,7 +535,7 @@ TEST(prompts_the_served_icon_movie_exports_every_look_under_its_own_classes) {
   REQUIRE(keys.has_value());
   const std::pair<pd::Look, std::span<const u8>> looks[] = {{std::nullopt, own}, {prompts::Style::KeyCaps, *keys}};
 
-  const auto made = pd::with_alternates(*keys, looks);
+  const auto made = pd::with_alternates(*keys, looks, false);
   REQUIRE(made.has_value());
   const auto& [combined, exported] = *made;
 
@@ -578,6 +579,68 @@ TEST(prompts_the_served_icon_movie_exports_every_look_under_its_own_classes) {
   REQUIRE(exported.size() == 2);
   CHECK(!exported[0].look.has_value());
   CHECK(exported[1].look == std::optional(prompts::Style::KeyCaps));
+}
+
+namespace {
+
+/// `movie` (ending in the fixtures' end tag) with `added` before its end
+/// tag, and its length fixed.
+Bytes with_tag_before_end(const Bytes& movie, const Bytes& added) {
+  const Bytes end = tag(gfx::END, {});
+  Bytes bytes(movie.begin(), movie.end() - static_cast<std::ptrdiff_t>(end.size()));
+  bytes.insert(bytes.end(), added.begin(), added.end());
+  bytes.insert(bytes.end(), end.begin(), end.end());
+  for (usize i = 0; i < 4; ++i) bytes[4 + i] = static_cast<u8>(bytes.size() >> (8 * i));
+  return bytes;
+}
+
+bool contains(const Bytes& bytes, std::string_view word) {
+  return !std::ranges::search(bytes, word, [](u8 a, char b) { return a == static_cast<u8>(b); }).empty();
+}
+
+}  // namespace
+
+TEST(prompts_original_asset_linkage_gets_live_classes_and_stock_fallback_geometry) {
+  abc::Abc original_abc;
+  REQUIRE(original_abc.sprite_asset(pd::icon_class("platform_xbsx", 30)).has_value());
+  const std::optional<Bytes> original_body = std::move(original_abc).do_abc();
+  REQUIRE(original_body.has_value());
+  // A real original class definition in the fixture.
+  const Bytes own = with_tag_before_end(icon_movie(known_icons()), tag(gfx::DO_ABC, *original_body));
+  const auto keys = key_caps(own);
+  REQUIRE(keys.has_value());
+  const std::pair<pd::Look, std::span<const u8>> looks[] = {{std::nullopt, own}, {prompts::Style::KeyCaps, *keys}};
+
+  const auto made = pd::with_alternates(own, looks, true);
+  REQUIRE(made.has_value());
+  const auto& [combined, exported] = *made;
+  const auto movie = gfx::Movie::parse(combined);
+  const auto original = gfx::Movie::parse(own);
+  REQUIRE(movie.has_value() && original.has_value());
+  CHECK(std::ranges::all_of(exported, [](const pd::Exported& look) { return (look.numbers & (u64{1} << 30)) != 0; }));
+  // The old AS3 definition is moved aside.
+  CHECK(contains(combined, "LarpStored_Main_Button_30"));
+  // The existing linkage and character ids are kept.
+  const auto classes = movie->classes();
+  const auto original_classes = original->classes();
+  REQUIRE(classes.has_value() && original_classes.has_value());
+  for (const auto& [id, class_name] : *original_classes) {
+    CHECK(std::ranges::any_of(*classes, [&](const auto& entry) {
+      return entry.first == id && std::ranges::equal(entry.second, class_name);
+    }));
+  }
+  // What runs no AS3 keeps the Xbox shapes, not the keyboard ones.
+  for (const u16 id : {u16{3000}, u16{3001}, u16{3002}}) CHECK(movie->shape_look(id) == original->shape_look(id));
+  const auto key_movie = gfx::Movie::parse(*keys);
+  REQUIRE(key_movie.has_value());
+  CHECK(movie->shape_look(3000) != key_movie->shape_look(3000));
+  // The definitions include both the classes looked up by name and the
+  // title's own linkage classes, sharing one base of every look.
+  for (const std::string_view word : {"platform_xbsx.input_icons", "platform_live.input_icons", "removeChildren",
+                                      "enterFrame", "larp_look.Current", "larpLook2"}) {
+    if (!contains(combined, word)) std::printf("  missing %.*s\n", static_cast<int>(word.size()), word.data());
+    CHECK(contains(combined, word));
+  }
 }
 
 TEST(prompts_a_class_name_gives_the_number_after_its_last_underscore) {
@@ -974,7 +1037,37 @@ TEST(prompts_hook_a_movie_loaded_by_name_is_answered_with_the_redrawn_copy_of_wh
   REQUIRE(all != ~u64{0});
   const u32 missing = static_cast<u32>(std::countr_one(all));
   CHECK(!hk::redirected(bytes_of(std::format("{}{}", pd::ICON_CLASS, missing))).has_value());
+
+  // With the lookup hook placed, a movie that caches the title's own icon
+  // class gets the same live movie whatever the device at load time
+  // (upstream larp #5365). Its probe picks the look.
+  const bool linkage_before = hk::use_live_linkage(true);
+  CHECK(ask(0, name, two) == nothing);
   want(prompts::Style::KeyCaps);
+  const std::vector<std::string> cached_tip = ask(3, name, two);
+  REQUIRE(cached_tip.size() == 1);
+  const std::pair<std::optional<prompts::Style>, usize> styles_and_markers[] = {
+      {std::nullopt, 0}, {prompts::Style::PlayStation, 2}, {prompts::Style::KeyCaps, 1}};
+  for (const auto& [style, marker] : styles_and_markers) {
+    want(style);
+    // Cached tips need no reload.
+    CHECK(ask(3, name, two) == cached_tip);
+    CHECK(hk::redirected(bytes_of(pd::LOOK_PROBE)) == std::optional(pd::LOOK_MARKERS[marker]));
+  }
+
+  // An original ABC that cannot be read keeps the title's own controller
+  // pictures rather than a key-cap snapshot.
+  const Bytes broken = with_tag_before_end(icons, tag(gfx::DO_ABC, {1, 0, 0, 0, 0, 0}));
+  const std::vector<u64> broken_at = in_memory(broken, "tag-three");
+  CHECK(ask(0, name, broken_at) == nothing);
+  want(prompts::Style::KeyCaps);
+  const std::vector<std::string> broken_served = ask(3, name, broken_at);
+  REQUIRE(broken_served.size() == 1);
+  const auto broken_copy = hk::InMemory::parse(broken_served[0]);
+  REQUIRE(broken_copy.has_value());
+  const u8* const broken_bytes = reinterpret_cast<const u8*>(broken_copy->address);
+  CHECK(Bytes(broken_bytes, broken_bytes + broken_copy->len) == broken);
+  hk::use_live_linkage(linkage_before);
 }
 
 namespace {
@@ -1026,7 +1119,7 @@ void stand_in(uptr, uptr, u32* out, const u8* name, u32 len) {
 }  // namespace
 
 TEST(prompts_hook_a_lookup_of_ours_that_finds_no_class_falls_back_to_the_titles_name) {
-  hk::use_class_lookup(&stand_in);
+  hk::ClassLookup* const before = hk::use_class_lookup(&stand_in);
   // The live icons' probe is always looked up as a name of ours.
   const std::string_view asked = pd::LOOK_PROBE;
   struct Case {
@@ -1046,6 +1139,7 @@ TEST(prompts_hook_a_lookup_of_ours_that_finds_no_class_falls_back_to_the_titles_
     if (c.calls == 2) CHECK(g_asked_names[1] == asked);
     CHECK(object_of(out) == c.expected);
   }
+  hk::use_class_lookup(before);
 }
 
 TEST(prompts_hook_only_an_object_with_a_pointer_counts_as_a_found_class) {

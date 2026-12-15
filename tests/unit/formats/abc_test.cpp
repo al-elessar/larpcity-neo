@@ -1,9 +1,13 @@
 // AS3 bytecode (larp/formats/abc.h): the tests of larp-formats abc.rs
-// (upstream larp #3135).
+// (upstream larp #3135 and #5365).
 #include <algorithm>
+#include <cstdio>
+#include <format>
 #include <initializer_list>
 #include <optional>
 #include <span>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -15,6 +19,56 @@ using namespace larp;
 namespace {
 
 using Bytes = std::vector<u8>;
+
+std::span<const u8> bytes_of(std::string_view text) {
+  return std::span<const u8>(reinterpret_cast<const u8*>(text.data()), text.size());
+}
+
+/// The QNames (package, name) of a body this writer made, decoded apart
+/// from the rewriter, and the rest of the ABC after the multiname pool.
+std::pair<std::vector<std::pair<std::string, std::string>>, std::span<const u8>> qnames(std::span<const u8> body) {
+  const auto u = [&body](usize& at) {
+    usize value = 0;
+    for (usize shift = 0; shift < 35; shift += 7) {
+      const u8 b = body[at++];
+      value |= static_cast<usize>(b & 127) << shift;
+      if ((b & 128) == 0) return value;
+    }
+    // A bad integer.
+    bool read = false;
+    CHECK(read);
+    return value;
+  };
+  const std::span<const u8> after_flags = body.subspan(4);
+  usize at = 4 + static_cast<usize>(std::ranges::find(after_flags, u8{0}) - after_flags.begin()) + 1 + 4;
+  CHECK(body[at] == 0 && body[at + 1] == 0 && body[at + 2] == 0);
+  at += 3;
+  usize count = u(at);
+  std::vector<std::string> strings = {""};
+  for (usize i = 1; i < count; ++i) {
+    const usize len = u(at);
+    strings.emplace_back(reinterpret_cast<const char*>(body.data() + at), len);
+    at += len;
+  }
+  count = u(at);
+  std::vector<usize> namespaces = {0};
+  for (usize i = 1; i < count; ++i) {
+    CHECK(body[at] == 0x16);
+    ++at;
+    namespaces.push_back(u(at));
+  }
+  CHECK(u(at) == 0);
+  count = u(at);
+  std::vector<std::pair<std::string, std::string>> names;
+  for (usize i = 1; i < count; ++i) {
+    CHECK(body[at] == 7);
+    ++at;
+    const usize ns = u(at);
+    const usize name = u(at);
+    names.emplace_back(strings[namespaces[ns]], strings[name]);
+  }
+  return {names, body.subspan(at)};
+}
 
 /// Where `code` first occurs in `body`; nullopt when it does not.
 std::optional<usize> at(const Bytes& body, std::initializer_list<u8> code) {
@@ -49,6 +103,50 @@ TEST(abc_a_sprite_asset_class_is_compiled_as_the_titles_own_are) {
   const auto code = std::span<const u8>(*body).subspan(*script + 5);
   CHECK(std::ranges::count(code, u8{0x30}) >= 8);
   CHECK(at(*body, {0x1D, 0x1D, 0x1D, 0x1D, 0x1D, 0x1D, 0x1D}).has_value());
+}
+
+TEST(abc_replacing_an_asset_class_preserves_other_namespaces_and_the_abc_program) {
+  abc::Abc made;
+  for (int i = 0; i < 150; ++i)
+    REQUIRE(made.sprite_asset(std::format("platform_xbsx.input_icons.Main_Button_{}", i)).has_value());
+  REQUIRE(made.sprite_asset("unrelated.input_icons.Main_Button_30").has_value());
+  const std::optional<Bytes> original = std::move(made).do_abc();
+  REQUIRE(original.has_value());
+  const std::span<const u8> selected[] = {bytes_of("platform_xbsx.input_icons.Main_Button_30")};
+  const std::optional<Bytes> renamed = abc::rename_asset_classes(*original, selected);
+  REQUIRE(renamed.has_value());
+  const auto [before, tail] = qnames(*original);
+  const auto [after, new_tail] = qnames(*renamed);
+  // Methods, class traits and bytecode keep their pool indices.
+  CHECK(std::ranges::equal(tail, new_tail));
+  REQUIRE(before.size() == after.size());
+  for (usize i = 0; i < before.size(); ++i) {
+    CHECK(before[i].first == after[i].first);
+    const bool moved = before[i].first == "platform_xbsx.input_icons" && before[i].second == "Main_Button_30";
+    CHECK(after[i].second == (moved ? std::string("LarpStored_Main_Button_30") : before[i].second));
+  }
+  CHECK(std::ranges::find(after, std::pair<std::string, std::string>("unrelated.input_icons", "Main_Button_30")) !=
+        after.end());
+  const std::span<const u8> absent[] = {bytes_of("absent.Main_Button_30")};
+  CHECK(abc::rename_asset_classes(*original, absent) == original);
+}
+
+TEST(abc_malformed_or_unsupported_abc_pools_are_not_rewritten) {
+  const std::span<const u8> selected[] = {bytes_of("platform_xbsx.input_icons.Main_Button_30")};
+  for (const Bytes& body : {Bytes{}, Bytes(8, 0), Bytes{0, 0, 0, 0, 0, 17, 0, 46, 0},
+                            Bytes{0, 0, 0, 0, 0, 16, 0, 46, 0, 255, 255, 255, 255, 255}}) {
+    CHECK(!abc::rename_asset_classes(body, selected).has_value());
+  }
+  abc::Abc made;
+  REQUIRE(made.sprite_asset("platform_xbsx.input_icons.Main_Button_30").has_value());
+  const std::optional<Bytes> good = std::move(made).do_abc();
+  REQUIRE(good.has_value());
+  const usize pool_end = good->size() - qnames(*good).second.size();
+  for (usize end = 0; end < pool_end; ++end) {
+    const bool refused = !abc::rename_asset_classes(std::span<const u8>(*good).first(end), selected).has_value();
+    if (!refused) std::printf("  cut at %zu\n", end);
+    CHECK(refused);
+  }
 }
 
 TEST(abc_a_class_without_ancestry_is_refused) {

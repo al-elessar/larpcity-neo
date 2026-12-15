@@ -6,6 +6,8 @@
 #include <limits>
 #include <unordered_map>
 
+#include "larp/formats/abc.h"
+
 namespace larp::gfx {
 namespace {
 
@@ -427,8 +429,8 @@ std::optional<u16> Movie::highest_character() const {
   return highest;
 }
 
-std::optional<std::vector<u8>> Movie::with_sprite_copies(std::span<const SpriteCopy> copies,
-                                                         std::span<const u8> abc) const {
+std::optional<std::vector<u8>> Movie::with_sprite_copies(std::span<const SpriteCopy> copies, std::span<const u8> abc,
+                                                         std::span<const std::span<const u8>> live_classes) const {
   const std::optional<u16> highest = highest_character();
   if (!highest || *highest == 0xFFFF) return std::nullopt;
   // The next id to give. As upstream, the last id (0xFFFF) is never given:
@@ -516,9 +518,32 @@ std::optional<std::vector<u8>> Movie::with_sprite_copies(std::span<const SpriteC
   const usize show_frame = at->start;
   std::vector<u8> out;
   out.reserve(bytes_.size() + added.size());
-  append(out, bytes_.first(show_frame));
-  append(out, added);
-  append(out, bytes_.subspan(show_frame));
+  if (first_ > bytes_.size()) return std::nullopt;
+  append(out, bytes_.first(first_));
+  std::vector<u8> bindings;
+  for (const Tag& tag : tags_) {
+    if (tag.start == show_frame) {
+      append(out, added);
+      append(out, bindings);
+      bindings.clear();
+    }
+    const std::span<const u8> raw = bytes_.subspan(tag.start, tag.body_end - tag.start);
+    if (!live_classes.empty() && tag.start < show_frame && (tag.code == EXPORT_ASSETS || tag.code == SYMBOL_CLASS)) {
+      append(bindings, raw);
+    } else if (!live_classes.empty() && tag.code == DO_ABC) {
+      // (Qualified: the parameter `abc` hides the namespace.)
+      const std::optional<std::vector<u8>> renamed =
+          ::larp::abc::rename_asset_classes(body_of(bytes_, tag), live_classes);
+      if (!renamed) return std::nullopt;
+      const std::optional<std::vector<u8>> whole = tag_bytes(DO_ABC, *renamed);
+      if (!whole) return std::nullopt;
+      append(out, *whole);
+    } else {
+      append(out, raw);
+    }
+  }
+  // Whatever follows the last tag, as it was.
+  if (!tags_.empty() && tags_.back().body_end < bytes_.size()) append(out, bytes_.subspan(tags_.back().body_end));
   if (out.size() > std::numeric_limits<u32>::max() || out.size() < 8) return std::nullopt;
   const u32 len = static_cast<u32>(out.size());
   for (usize i = 0; i < 4; ++i) out[4 + i] = static_cast<u8>(len >> (8 * i));

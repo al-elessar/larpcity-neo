@@ -1,5 +1,6 @@
-// A small writer of AS3 bytecode (port of larp-formats abc.rs, upstream
-// larp #3135); see abc.h.
+// A small writer of AS3 bytecode, and the renaming of asset classes in a
+// written one (port of larp-formats abc.rs, upstream larp #3135 and #5365);
+// see abc.h.
 #include "larp/formats/abc.h"
 
 #include <algorithm>
@@ -37,6 +38,156 @@ void put_u30(std::vector<u8>& out, u32 value) {
     }
     out.push_back(static_cast<u8>(byte | 0x80));
   }
+}
+
+std::optional<std::vector<u8>> rename_asset_classes(std::span<const u8> body,
+                                                    std::span<const std::span<const u8>> names) {
+  const auto uint = [&body](usize& at) -> std::optional<u32> {
+    u32 value = 0;
+    for (u32 shift = 0; shift < 35; shift += 7) {
+      if (at >= body.size()) return std::nullopt;
+      const u8 byte = body[at++];
+      if (shift == 28 && (byte & 0xF0) != 0) return std::nullopt;
+      value |= static_cast<u32>(byte & 0x7F) << shift;
+      if ((byte & 0x80) == 0) return value;
+    }
+    return std::nullopt;
+  };
+  // What is left of the body from `at` on, none past its end.
+  const auto left = [&body](usize at) -> usize { return at < body.size() ? body.size() - at : 0; };
+  if (body.size() < 4) return std::nullopt;
+  const std::span<const u8> after_flags = body.subspan(4);
+  const auto nul = std::ranges::find(after_flags, u8{0});
+  if (nul == after_flags.end()) return std::nullopt;
+  usize at = 4 + static_cast<usize>(nul - after_flags.begin()) + 1;
+  // ABC 46.16, used by these AS3 movies.
+  constexpr std::array<u8, 4> kVersion = {16, 0, 46, 0};
+  if (left(at) < 4 || !std::ranges::equal(body.subspan(at, 4), kVersion)) return std::nullopt;
+  at += 4;
+  // The int and uint pools.
+  for (int pool = 0; pool < 2; ++pool) {
+    const std::optional<u32> count = uint(at);
+    if (!count || *count > left(at) + 1) return std::nullopt;
+    for (u32 i = 1; i < *count; ++i) {
+      if (!uint(at)) return std::nullopt;
+    }
+  }
+  const std::optional<u32> doubles_count = uint(at);
+  if (!doubles_count) return std::nullopt;
+  const usize doubles = *doubles_count == 0 ? 0 : *doubles_count - 1;
+  if (doubles > (std::numeric_limits<usize>::max() - at) / 8) return std::nullopt;
+  at += doubles * 8;
+  if (at > body.size()) return std::nullopt;
+  const usize pool_start = at;
+  const std::optional<u32> string_count = uint(at);
+  if (!string_count || *string_count > left(at) + 1) return std::nullopt;
+  std::vector<std::vector<u8>> strings = {{}};
+  for (u32 i = 1; i < *string_count; ++i) {
+    const std::optional<u32> len = uint(at);
+    if (!len || *len > left(at)) return std::nullopt;
+    strings.emplace_back(body.begin() + static_cast<std::ptrdiff_t>(at),
+                         body.begin() + static_cast<std::ptrdiff_t>(at + *len));
+    at += *len;
+  }
+  const usize pool_end = at;
+  const std::optional<u32> namespace_count = uint(at);
+  if (!namespace_count || *namespace_count > left(at) + 1) return std::nullopt;
+  std::vector<u32> namespaces = {0};
+  for (u32 i = 1; i < *namespace_count; ++i) {
+    if (at >= body.size()) return std::nullopt;
+    const u8 kind = body[at];
+    if (kind != 0x05 && kind != 0x08 && (kind < 0x16 || kind > 0x1A)) return std::nullopt;
+    ++at;
+    const std::optional<u32> name = uint(at);
+    if (!name) return std::nullopt;
+    namespaces.push_back(*name);
+  }
+  const std::optional<u32> set_count = uint(at);
+  if (!set_count || *set_count > left(at) + 1) return std::nullopt;
+  for (u32 i = 1; i < *set_count; ++i) {
+    const std::optional<u32> count = uint(at);
+    if (!count || *count > left(at)) return std::nullopt;
+    for (u32 k = 0; k < *count; ++k) {
+      if (!uint(at)) return std::nullopt;
+    }
+  }
+  const usize multinames_start = at;
+  const std::optional<u32> multiname_count = uint(at);
+  if (!multiname_count || *multiname_count > left(at) + 1) return std::nullopt;
+  std::vector<u8> multinames;
+  put_u30(multinames, *multiname_count);
+  bool changed = false;
+  for (u32 i = 1; i < *multiname_count; ++i) {
+    const usize start = at;
+    if (at >= body.size()) return std::nullopt;
+    const u8 kind = body[at++];
+    if (kind == 0x07 || kind == 0x0D) {
+      const std::optional<u32> ns = uint(at);
+      const std::optional<u32> name = uint(at);
+      if (!ns || !name || *ns >= namespaces.size() || namespaces[*ns] >= strings.size() || *name >= strings.size())
+        return std::nullopt;
+      const std::vector<u8>& package = strings[namespaces[*ns]];
+      const std::vector<u8> local = strings[*name];
+      const bool selected = std::ranges::any_of(names, [&](std::span<const u8> full) {
+        return full.size() == package.size() + 1 + local.size() && std::ranges::equal(full.first(package.size()), package) &&
+               full[package.size()] == '.' && std::ranges::equal(full.subspan(package.size() + 1), local);
+      });
+      multinames.push_back(kind);
+      put_u30(multinames, *ns);
+      if (selected) {
+        constexpr std::string_view kPrefix = "LarpStored_";
+        std::vector<u8> renamed(kPrefix.begin(), kPrefix.end());
+        renamed.insert(renamed.end(), local.begin(), local.end());
+        put_u30(multinames, index_of(strings, std::move(renamed)) - 1);
+        changed = true;
+      } else {
+        put_u30(multinames, *name);
+      }
+    } else {
+      u32 fields = 0;
+      switch (kind) {
+        case 0x0F:
+        case 0x10:
+        case 0x1B:
+        case 0x1C: fields = 1; break;
+        case 0x09:
+        case 0x0E: fields = 2; break;
+        case 0x11:
+        case 0x12: fields = 0; break;
+        case 0x1D: {
+          if (!uint(at)) return std::nullopt;
+          const std::optional<u32> args = uint(at);
+          if (!args || *args > left(at)) return std::nullopt;
+          for (u32 k = 0; k < *args; ++k) {
+            if (!uint(at)) return std::nullopt;
+          }
+          break;
+        }
+        default: return std::nullopt;
+      }
+      for (u32 k = 0; k < fields; ++k) {
+        if (!uint(at)) return std::nullopt;
+      }
+      multinames.insert(multinames.end(), body.begin() + static_cast<std::ptrdiff_t>(start),
+                        body.begin() + static_cast<std::ptrdiff_t>(at));
+    }
+  }
+  if (!changed) return std::vector<u8>(body.begin(), body.end());
+  std::vector<u8> out(body.begin(), body.begin() + static_cast<std::ptrdiff_t>(pool_start));
+  const std::optional<u32> strings_len = to_u32(strings.size());
+  if (!strings_len) return std::nullopt;
+  put_u30(out, *strings_len);
+  for (usize i = 1; i < strings.size(); ++i) {
+    const std::optional<u32> len = to_u32(strings[i].size());
+    if (!len) return std::nullopt;
+    put_u30(out, *len);
+    out.insert(out.end(), strings[i].begin(), strings[i].end());
+  }
+  out.insert(out.end(), body.begin() + static_cast<std::ptrdiff_t>(pool_end),
+             body.begin() + static_cast<std::ptrdiff_t>(multinames_start));
+  out.insert(out.end(), multinames.begin(), multinames.end());
+  out.insert(out.end(), body.begin() + static_cast<std::ptrdiff_t>(at), body.end());
+  return out;
 }
 
 Code& Code::op(u8 opcode) {

@@ -197,9 +197,12 @@ struct Exported {
 /// copies) exported again under that look's alternate_platform, and a live
 /// class for each icon (LIVE_PLATFORM) that shows the look picked now, frame
 /// by frame. An icon is copied when it is one still frame of shapes of its
-/// own; which were is returned, per look.
+/// own; which were is returned, per look. With `link_originals`, the
+/// title's own icon classes of `base` are live classes too, so that a
+/// movie that caches an icon's class follows the look as well (upstream
+/// larp #5365); their pictures stay `base`'s for what runs no AS3.
 [[nodiscard]] std::expected<std::pair<std::vector<u8>, std::vector<Exported>>, Refusal> with_alternates(
-    std::span<const u8> base, std::span<const std::pair<Look, std::span<const u8>>> looks);
+    std::span<const u8> base, std::span<const std::pair<Look, std::span<const u8>>> looks, bool link_originals);
 
 }  // namespace detail
 
@@ -359,8 +362,14 @@ inline constexpr usize VALUE_OBJECT_OFFSET_WORDS = 4;
 /// made.
 [[nodiscard]] u64 exported(usize look_index) noexcept;
 
-/// For tests: the lookup the hook calls for the function as it was.
-void use_class_lookup(ClassLookup* original) noexcept;
+/// For tests: the lookup the hook calls for the function as it was; returns
+/// the one before.
+ClassLookup* use_class_lookup(ClassLookup* original) noexcept;
+
+/// For tests: whether the title's own icon classes are made live ones, as
+/// once the class lookup's hook is placed (upstream larp #5365); returns the
+/// setting before.
+bool use_live_linkage(bool on) noexcept;
 
 /// The second hook: in place of the UI runtime's
 /// `ApplicationDomain.getDefinition(name)`, an icon class of the title's is

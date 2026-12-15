@@ -558,8 +558,10 @@ constexpr std::string_view LIVE_BASE = "larp_live.LiveIcon";
 /// Defines the live icon classes in `abc`: the markers, the base, and for
 /// each number of `numbers` a live class whose instances hold an instance of
 /// that icon in each look (the class of each look of LOOKS) and show the one
-/// whose marker the probe answers with, frame by frame.
-bool live_classes(abc::Abc& abc, std::span<const std::pair<u32, std::array<std::string, 3>>> numbers) {
+/// whose marker the probe answers with, frame by frame; and the same class
+/// again under each of `aliases` for that number.
+bool live_classes(abc::Abc& abc, std::span<const std::pair<u32, std::array<std::string, 3>>> numbers,
+                  std::span<const std::pair<u32, std::string>> aliases) {
   // Qualified: the parameter `abc` hides the namespace.
   using ::larp::abc::Body;
   using ::larp::abc::Code;
@@ -584,6 +586,7 @@ bool live_classes(abc::Abc& abc, std::span<const std::pair<u32, std::array<std::
   const std::array<u32, 3> slots = {abc.qname("", "larpLook0"), abc.qname("", "larpLook1"), abc.qname("", "larpLook2")};
   const u32 frame = abc.qname("", "larpFrame");
   const u32 add_child = abc.qname("", "addChild");
+  const u32 remove_children = abc.qname("", "removeChildren");
   const u32 add_listener = abc.qname("", "addEventListener");
   const u32 enter_frame = abc.string("enterFrame");
   const u32 domain = abc.qname("flash.system", "ApplicationDomain");
@@ -596,7 +599,15 @@ bool live_classes(abc::Abc& abc, std::span<const std::pair<u32, std::array<std::
   // children; the frame handler run now and on every frame (a weak
   // listener, so the icon is not kept alive by it).
   Code constructor;
-  constructor.getlocal(0).pushscope().getlocal(0).constructsuper(0);
+  constructor.getlocal(0)
+      .pushscope()
+      .getlocal(0)
+      .constructsuper(0)
+      // Asset-linkage instances start with the original timeline's pictures.
+      // Keep those pictures as a fallback for what runs no AS3, but replace
+      // them before adding live children.
+      .getlocal(0)
+      .callpropvoid(remove_children, 0);
   for (usize index = 0; index < slots.size(); ++index)
     constructor.getlocal(0).getlocal(static_cast<u8>(index + 1)).construct(0).setproperty(slots[index]);
   for (const u32 slot : slots) constructor.getlocal(0).getlocal(0).getproperty(slot).callpropvoid(add_child, 1);
@@ -649,19 +660,25 @@ bool live_classes(abc::Abc& abc, std::span<const std::pair<u32, std::array<std::
   std::vector<u32> live_ancestry = sprite;
   live_ancestry.push_back(*base);
   for (const auto& [number, classes] : numbers) {
-    const std::optional<u32> name = abc.class_name(icon_class(LIVE_PLATFORM, number));
-    if (!name) return false;
-    Code code;
-    code.getlocal(0).pushscope().getlocal(0);
-    for (const std::string& class_text : classes) {
-      const std::optional<u32> look_class = abc.class_name(class_text);
-      if (!look_class) return false;
-      code.getlex(*look_class);
+    std::vector<std::string> full_names = {icon_class(LIVE_PLATFORM, number)};
+    for (const auto& [alias_number, alias] : aliases) {
+      if (alias_number == number) full_names.push_back(alias);
     }
-    code.constructsuper(3).returnvoid();
-    if (!abc.define_class(*name, live_ancestry,
-                          Body{.parameters = 0, .max_stack = 4, .locals = 1, .code = std::move(code)}, {}, {}))
-      return false;
+    for (const std::string& full : full_names) {
+      const std::optional<u32> name = abc.class_name(full);
+      if (!name) return false;
+      Code code;
+      code.getlocal(0).pushscope().getlocal(0);
+      for (const std::string& class_text : classes) {
+        const std::optional<u32> look_class = abc.class_name(class_text);
+        if (!look_class) return false;
+        code.getlex(*look_class);
+      }
+      code.constructsuper(3).returnvoid();
+      if (!abc.define_class(*name, live_ancestry,
+                            Body{.parameters = 0, .max_stack = 4, .locals = 1, .code = std::move(code)}, {}, {}))
+        return false;
+    }
   }
   return true;
 }
@@ -688,7 +705,7 @@ std::string icon_class(std::string_view platform, u32 number) {
 }
 
 std::expected<std::pair<std::vector<u8>, std::vector<Exported>>, Refusal> with_alternates(
-    std::span<const u8> base, std::span<const std::pair<Look, std::span<const u8>>> looks) {
+    std::span<const u8> base, std::span<const std::pair<Look, std::span<const u8>>> looks, bool link_originals) {
   const std::optional<gfx::Movie> movie = gfx::Movie::parse(base);
   if (!movie) return std::unexpected(Refusal::NotIconMovie);
   std::vector<std::pair<Look, Icons>> read;
@@ -745,10 +762,29 @@ std::expected<std::pair<std::vector<u8>, std::vector<Exported>>, Refusal> with_a
     }
     live.emplace_back(number, std::move(classes));
   }
-  if (!live_classes(abc, live)) return std::unexpected(Refusal::Unreadable);
+  // The title's own icon classes of `base` that some look has, once each,
+  // in order of number and name.
+  std::vector<std::pair<u32, std::string>> aliases;
+  if (link_originals) {
+    const auto own_classes = movie->classes();
+    if (!own_classes) return std::unexpected(Refusal::Unreadable);
+    for (const auto& [sprite, name] : *own_classes) {
+      if (!starts_with(name, ICON_CLASS)) continue;
+      const std::optional<u32> number = icon_number(name);
+      if (!number || *number >= 64 || (any & (u64{1} << *number)) == 0) continue;
+      aliases.emplace_back(*number, std::string(reinterpret_cast<const char*>(name.data()), name.size()));
+    }
+    std::ranges::sort(aliases);
+    aliases.erase(std::unique(aliases.begin(), aliases.end()), aliases.end());
+  }
+  if (!live_classes(abc, live, aliases)) return std::unexpected(Refusal::Unreadable);
   const std::optional<std::vector<u8>> body = std::move(abc).do_abc();
   if (!body) return std::unexpected(Refusal::Unreadable);
-  std::optional<std::vector<u8>> combined = movie->with_sprite_copies(copies, *body);
+  std::vector<std::span<const u8>> names;
+  names.reserve(aliases.size());
+  for (const auto& [number, name] : aliases)
+    names.emplace_back(reinterpret_cast<const u8*>(name.data()), name.size());
+  std::optional<std::vector<u8>> combined = movie->with_sprite_copies(copies, *body, names);
   if (!combined) return std::unexpected(Refusal::Unreadable);
   return std::pair(std::move(*combined), std::move(exported));
 }

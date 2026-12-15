@@ -67,6 +67,10 @@ struct Choice {
 };
 std::atomic<const Choice*> g_choice{nullptr};
 
+/// Whether the class lookup's hook is placed: only then may the title's own
+/// icon classes be live ones, which ask the probe (upstream larp #5365).
+std::atomic<bool> g_live_linkage{false};
+
 /// The styles drawn; key caps until the hook is placed.
 std::span<const Style> drawn_styles() {
   static constexpr Style kKeyCaps[] = {Style::KeyCaps};
@@ -129,6 +133,7 @@ struct Stored {
 struct Combined {
   std::vector<u8> original;
   Look base;
+  bool link_originals = false;
   std::span<const u8> movie;
 };
 
@@ -293,42 +298,6 @@ void note_exported(std::span<const prompts::detail::Exported> exported) {
     g_exported[prompts::detail::look_index(look.look)].fetch_or(look.numbers, std::memory_order_relaxed);
 }
 
-/// The copy of `original` served when its own icon classes show `base`:
-/// that look (`base_movie`) with every look of `looks` exported under its
-/// alternate classes; made once for each distinct original and base.
-/// `base_movie` itself when that cannot be made, or the cache is full.
-std::span<const u8> combined(std::span<const u8> original, Look base, std::span<const u8> base_movie,
-                             std::span<const std::pair<Look, std::span<const u8>>> looks) {
-  const auto made_before = [&](const Kept& kept) -> std::optional<std::span<const u8>> {
-    for (const Combined& made : kept.combined) {
-      if (made.base == base && same(made.original, original)) return made.movie;
-    }
-    return std::nullopt;
-  };
-  {
-    const std::scoped_lock lock(g_kept_lock);
-    if (const auto movie = made_before(g_kept)) return *movie;
-    if (g_kept.combined.size() >= MOST_DRAWN * 3) return base_movie;
-  }
-  auto made = prompts::detail::with_alternates(base_movie, looks);
-  if (!made) {
-    warn_once(Warning::NoAlternates);
-    return base_movie;
-  }
-  std::unique_lock lock(g_kept_lock);
-  if (const auto movie = made_before(g_kept)) return *movie;
-  const std::span<const u8> movie = leak(std::move(made->first));
-  g_kept.combined.push_back(
-      Combined{.original = std::vector<u8>(original.begin(), original.end()), .base = base, .movie = movie});
-  lock.unlock();
-  note_exported(made->second);
-  log_text(Level::Info, kModule,
-           std::format("prompts: the icon movie carries every look, for the prompts to follow the last device used "
-                       "bytes={}",
-                       movie.size()));
-  return movie;
-}
-
 /// The title's own icon movie, kept for as long as it runs: once for each
 /// distinct movie.
 std::span<const u8> own_movie(std::span<const u8> original) {
@@ -340,6 +309,53 @@ std::span<const u8> own_movie(std::span<const u8> original) {
   }
   const std::span<const u8> movie = leak(std::vector<u8>(original.begin(), original.end()));
   if (own.size() < MOST_DRAWN) own.push_back(movie);
+  return movie;
+}
+
+/// The copy of `original` served when its own icon classes show `base`:
+/// that look (`base_movie`) with every look of `looks` exported under its
+/// alternate classes; made once for each distinct original and base.
+/// `base_movie` itself when that cannot be made, or the cache is full.
+std::span<const u8> combined(std::span<const u8> original, Look base, std::span<const u8> base_movie,
+                             std::span<const std::pair<Look, std::span<const u8>>> looks) {
+  const bool link_originals = g_live_linkage.load(std::memory_order_acquire);
+  // Linkage and export users must share the live class as well. Their
+  // pictures stay the title's own (Xbox), so that what runs no AS3, or a
+  // copy that cannot be made, keeps no key-cap snapshot.
+  if (link_originals) {
+    base = std::nullopt;
+    base_movie = own_movie(original);
+  }
+  const auto made_before = [&](const Kept& kept) -> std::optional<std::span<const u8>> {
+    for (const Combined& made : kept.combined) {
+      if (made.base == base && made.link_originals == link_originals && same(made.original, original))
+        return made.movie;
+    }
+    return std::nullopt;
+  };
+  {
+    const std::scoped_lock lock(g_kept_lock);
+    if (const auto movie = made_before(g_kept)) return *movie;
+    if (g_kept.combined.size() >= MOST_DRAWN * 3) return base_movie;
+  }
+  auto made = prompts::detail::with_alternates(base_movie, looks, link_originals);
+  if (!made) {
+    warn_once(Warning::NoAlternates);
+    return base_movie;
+  }
+  std::unique_lock lock(g_kept_lock);
+  if (const auto movie = made_before(g_kept)) return *movie;
+  const std::span<const u8> movie = leak(std::move(made->first));
+  g_kept.combined.push_back(Combined{.original = std::vector<u8>(original.begin(), original.end()),
+                                    .base = base,
+                                    .link_originals = link_originals,
+                                    .movie = movie});
+  lock.unlock();
+  note_exported(made->second);
+  log_text(Level::Info, kModule,
+           std::format("prompts: the icon movie carries every look, for the prompts to follow the last device used "
+                       "bytes={}",
+                       movie.size()));
   return movie;
 }
 
@@ -526,6 +542,8 @@ std::expected<void, std::string> install(uptr base, const pe::ImageInfo& info, H
     log_text(Level::Warn, kModule,
              std::format("prompts: icons on screen change look only when the icon movie loads again error=\"{}\"",
                          error));
+  } else {
+    g_live_linkage.store(true, std::memory_order_release);
   }
   return {};
 }
@@ -650,9 +668,12 @@ u64 exported(usize look_index) noexcept {
   return look_index < g_exported.size() ? g_exported[look_index].load(std::memory_order_relaxed) : 0;
 }
 
-void use_class_lookup(ClassLookup* original) noexcept {
-  g_class_lookup.store(reinterpret_cast<uptr>(original), std::memory_order_release);
+ClassLookup* use_class_lookup(ClassLookup* original) noexcept {
+  return reinterpret_cast<ClassLookup*>(
+      g_class_lookup.exchange(reinterpret_cast<uptr>(original), std::memory_order_acq_rel));
 }
+
+bool use_live_linkage(bool on) noexcept { return g_live_linkage.exchange(on, std::memory_order_acq_rel); }
 
 void class_lookup(uptr vm, uptr domain, u32* out, const u8* name, u32 len) {
   // The function as it was, same signature.

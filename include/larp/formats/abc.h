@@ -26,6 +26,16 @@ namespace larp::abc {
 /// An ABC variable-length unsigned integer.
 void put_u30(std::vector<u8>& out, u32 value);
 
+/// `body` (a `DoABC` tag body of ABC 46.16) with each package-qualified
+/// QName of `names` (full names, `package.Name`) renamed `LarpStored_Name`.
+/// Only the local name changes; all other multinames, pool indices and
+/// bytecode remain intact. This frees an asset class name for a live
+/// replacement without changing unrelated classes that share the same
+/// local-name string (upstream larp #5365). `body` itself when no name is
+/// found; nullopt when its pools cannot be read.
+[[nodiscard]] std::optional<std::vector<u8>> rename_asset_classes(std::span<const u8> body,
+                                                                  std::span<const std::span<const u8>> names);
+
 /// A method body's instructions, by their AVM2 opcode.
 class Code {
  public:

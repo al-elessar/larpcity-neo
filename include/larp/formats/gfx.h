@@ -251,12 +251,17 @@ class Movie {
   /// `copies` (and of the shapes it places) under new character ids,
   /// exported under its class name, with `abc` (a `DoABC` body, as
   /// abc::Abc makes) defining those classes. The new tags go before the
-  /// first `ShowFrame` (or the end, in a movie without one); every other tag
-  /// is as it was. nullopt when a sprite is not one `DefineSprite` of its
-  /// movie, places anything but shapes each defined once there, uses
-  /// `PlaceObject3`, or the ids run out.
-  [[nodiscard]] std::optional<std::vector<u8>> with_sprite_copies(std::span<const SpriteCopy> copies,
-                                                                  std::span<const u8> abc) const;
+  /// first `ShowFrame` (or the end, in a movie without one). `live_classes`
+  /// names existing asset classes replaced by `abc` (upstream larp #5365):
+  /// their old ABC QNames are moved aside (abc::rename_asset_classes), and
+  /// their original asset bindings are emitted after the replacement
+  /// classes are defined. Every other tag is as it was. nullopt when a
+  /// sprite is not one `DefineSprite` of its movie, places anything but
+  /// shapes each defined once there, uses `PlaceObject3`, the ids run out,
+  /// or a `DoABC` tag cannot be read to rename.
+  [[nodiscard]] std::optional<std::vector<u8>> with_sprite_copies(
+      std::span<const SpriteCopy> copies, std::span<const u8> abc,
+      std::span<const std::span<const u8>> live_classes = {}) const;
 
  private:
   Movie() = default;
