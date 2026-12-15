@@ -575,6 +575,9 @@ std::optional<InMemory> InMemory::parse(std::string_view text) {
   const std::optional<usize> len = parse_usize(fields.substr(0, fields.find(',')), 10);
   if (!len) return std::nullopt;
   if (*address == 0 || *len < gfx::HEADER_BYTES || *len > LARGEST_MOVIE_BYTES) return std::nullopt;
+  // The span is read as `address..address + len`, so one that wraps names
+  // bytes past the end of the address space (upstream larp #4275).
+  if (*address > std::numeric_limits<usize>::max() - *len) return std::nullopt;
   return InMemory{.address = *address, .len = *len, .tag = tag};
 }
 

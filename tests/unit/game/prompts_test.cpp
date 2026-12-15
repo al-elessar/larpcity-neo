@@ -889,6 +889,20 @@ TEST(prompts_hook_other_addresses_are_not_in_memory) {
   CHECK(hk::InMemory::parse("memory:$00000000DEADBEEF,8,0:tag").has_value());
 }
 
+TEST(prompts_hook_an_address_whose_span_wraps_is_not_in_memory) {
+  // The span `address..address + len` is read, so one that wraps past the
+  // end of the address space names bytes that do not exist.
+  for (const std::string_view text : {
+           "memory:$FFFFFFFFFFFFFFF0,300,0:tag",
+           "memory:$FFFFFFFFFFFFFFFF,8,0:tag",
+           "memory:$FFFFFFFFFFFFFFF8,8,0:tag",
+       }) {
+    CHECK(!hk::InMemory::parse(text).has_value());
+  }
+  // The address whose span ends on the last byte is still accepted.
+  CHECK(hk::InMemory::parse("memory:$FFFFFFFFFFFFFFF7,8,0:tag").has_value());
+}
+
 TEST(prompts_hook_our_address_text_parses_back_to_our_movie) {
   const Bytes movie(9, 1);
   const std::string text = hk::address_text(movie, "our.movie");

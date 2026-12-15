@@ -308,7 +308,8 @@ struct InMemory {
   friend bool operator==(const InMemory&, const InMemory&) = default;
 
   /// nullopt when the text names no movie, or one shorter than a movie's
-  /// header or larger than this module copies.
+  /// header or larger than this module copies, or one whose span starts
+  /// near the top of the address space and would wrap past its end.
   [[nodiscard]] static std::optional<InMemory> parse(std::string_view text);
 };
 
