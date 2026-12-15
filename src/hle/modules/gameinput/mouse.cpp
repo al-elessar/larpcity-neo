@@ -990,6 +990,10 @@ bool handle_window_message(void* hwnd, u32 message, uptr wparam, iptr lparam) {
              detail::owns_window_focus(capture_hwnd(), raw_input_hwnd(), target) && set_capture_of(target, true)) {
     idle();
   }
+  if (!menu_open && (message == wm::kWmLButtonDown || message == wm::kWmRButtonDown ||
+                     message == wm::kWmMButtonDown || message == wm::kWmXButtonDown || message == wm::kWmMouseWheel)) {
+    note_input(LastInput::KeyboardMouse);
+  }
   const auto buttons_or = [](u32 bit) {
     g_mouse_buttons.fetch_or(bit | (bit << kPressedShift), std::memory_order_relaxed);
   };
@@ -1155,6 +1159,7 @@ bool handle_window_message(void* hwnd, u32 message, uptr wparam, iptr lparam) {
         g_raw_dx.fetch_add(dx, std::memory_order_relaxed);
         g_raw_dy.fetch_add(dy, std::memory_order_relaxed);
         if (dx != 0 || dy != 0) vehicle::note_mouse_motion();
+        if (detail::deliberate_motion(dx, dy)) note_input(LastInput::KeyboardMouse);
         // The direct camera's share (nothing without its hook).
         if (!g_right_stick_mouse_active.load(std::memory_order_relaxed)) mousehook::add_motion(dx, dy);
       }

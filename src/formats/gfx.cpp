@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <bit>
 #include <limits>
+#include <unordered_map>
 
 namespace larp::gfx {
 namespace {
@@ -327,6 +328,160 @@ std::optional<std::vector<u8>> Movie::replace_shapes(std::span<const ShapeBody> 
                  bytes_.begin() + static_cast<std::ptrdiff_t>(tag.body_end));
     }
   }
+  if (out.size() > std::numeric_limits<u32>::max() || out.size() < 8) return std::nullopt;
+  const u32 len = static_cast<u32>(out.size());
+  for (usize i = 0; i < 4; ++i) out[4 + i] = static_cast<u8>(len >> (8 * i));
+  return out;
+}
+
+namespace {
+
+/// A whole tag: its header, long when the body needs it, then `body`.
+std::optional<std::vector<u8>> tag_bytes(u16 code, std::span<const u8> body) {
+  if (body.size() > std::numeric_limits<u32>::max()) return std::nullopt;
+  std::vector<u8> out;
+  out.reserve(body.size() + 6);
+  if (body.size() < LONG_TAG) {
+    const u16 head = static_cast<u16>((code << 6) | static_cast<u16>(body.size()));
+    out.push_back(static_cast<u8>(head));
+    out.push_back(static_cast<u8>(head >> 8));
+  } else {
+    const u16 head = static_cast<u16>((code << 6) | LONG_TAG);
+    out.push_back(static_cast<u8>(head));
+    out.push_back(static_cast<u8>(head >> 8));
+    for (int shift = 0; shift < 32; shift += 8) out.push_back(static_cast<u8>(body.size() >> shift));
+  }
+  out.insert(out.end(), body.begin(), body.end());
+  return out;
+}
+
+void append(std::vector<u8>& out, std::span<const u8> bytes) { out.insert(out.end(), bytes.begin(), bytes.end()); }
+
+void put_u16(std::span<u8> bytes, usize at, u16 value) {
+  bytes[at] = static_cast<u8>(value);
+  bytes[at + 1] = static_cast<u8>(value >> 8);
+}
+
+}  // namespace
+
+std::optional<std::span<const u8>> Movie::defined(u16 code, u16 id) const {
+  std::optional<std::span<const u8>> found;
+  for (const Tag& tag : tags_) {
+    if (tag.code != code) continue;
+    const std::span<const u8> body = body_of(bytes_, tag);
+    if (u16_at(body, 0) != std::optional<u16>(id)) continue;
+    if (found) return std::nullopt;
+    found = body;
+  }
+  return found;
+}
+
+std::optional<u16> Movie::highest_character() const {
+  u16 highest = 0;
+  for (const Tag& tag : tags_) {
+    if (tag.code != DEFINE_SHAPE_3 && tag.code != DEFINE_SPRITE && tag.code != DEFINE_BUTTON &&
+        tag.code != DEFINE_BUTTON_2)
+      continue;
+    if (const std::optional<u16> id = u16_at(body_of(bytes_, tag), 0)) highest = std::max(highest, *id);
+  }
+  const std::optional<std::vector<std::pair<u16, std::span<const u8>>>> named = classes();
+  if (!named) return std::nullopt;
+  for (const auto& [id, name] : *named) highest = std::max(highest, id);
+  return highest;
+}
+
+std::optional<std::vector<u8>> Movie::with_sprite_copies(std::span<const SpriteCopy> copies,
+                                                         std::span<const u8> abc) const {
+  const std::optional<u16> highest = highest_character();
+  if (!highest || *highest == 0xFFFF) return std::nullopt;
+  // The next id to give. As upstream, the last id (0xFFFF) is never given:
+  // giving one needs the one after it to exist.
+  u32 next = static_cast<u32>(*highest) + 1;
+  const auto take = [&next]() -> std::optional<u16> {
+    if (next >= 0xFFFF) return std::nullopt;
+    return static_cast<u16>(next++);
+  };
+  std::vector<u8> added;
+  std::vector<std::pair<u16, std::span<const u8>>> names;
+  names.reserve(copies.size());
+  for (const SpriteCopy& copy : copies) {
+    if (copy.from == nullptr) return std::nullopt;
+    const Movie& from = *copy.from;
+    const std::optional<std::span<const u8>> body = from.defined(DEFINE_SPRITE, copy.sprite);
+    if (!body) return std::nullopt;
+    std::vector<u8> sprite(body->begin(), body->end());
+    std::unordered_map<u16, u16> renamed;
+    const std::optional<std::vector<Tag>> own = gfx::tags(*body, 4, body->size());
+    if (!own) return std::nullopt;
+    for (const Tag& tag : *own) {
+      usize at = 0;
+      switch (tag.code) {
+        case PLACE_OBJECT: at = tag.body_start; break;
+        case PLACE_OBJECT_2:
+          if (tag.body_start >= body->size()) return std::nullopt;
+          if (((*body)[tag.body_start] & PLACE_NAMES_CHARACTER) == 0) continue;
+          at = tag.body_start + 3;
+          break;
+        case PLACE_OBJECT_3:
+        case DEFINE_BUTTON:
+        case DEFINE_BUTTON_2: return std::nullopt;
+        default: continue;
+      }
+      const std::optional<u16> shape_id = u16_at(*body, at);
+      if (!shape_id) return std::nullopt;
+      u16 fresh = 0;
+      if (const auto known = renamed.find(*shape_id); known != renamed.end()) {
+        fresh = known->second;
+      } else {
+        const std::optional<std::span<const u8>> shape_body = from.defined(DEFINE_SHAPE_3, *shape_id);
+        if (!shape_body) return std::nullopt;
+        const std::optional<u16> id = take();
+        if (!id) return std::nullopt;
+        std::vector<u8> copied(shape_body->begin(), shape_body->end());
+        put_u16(copied, 0, *id);
+        const std::optional<std::vector<u8>> whole = tag_bytes(DEFINE_SHAPE_3, copied);
+        if (!whole) return std::nullopt;
+        append(added, *whole);
+        renamed.emplace(*shape_id, *id);
+        fresh = *id;
+      }
+      put_u16(sprite, at, fresh);
+    }
+    const std::optional<u16> id = take();
+    if (!id || sprite.size() < 2) return std::nullopt;
+    put_u16(sprite, 0, *id);
+    const std::optional<std::vector<u8>> whole = tag_bytes(DEFINE_SPRITE, sprite);
+    if (!whole) return std::nullopt;
+    append(added, *whole);
+    names.emplace_back(*id, copy.class_name);
+  }
+  if (names.size() > 0xFFFF) return std::nullopt;
+  std::vector<u8> table = {static_cast<u8>(names.size()), static_cast<u8>(names.size() >> 8)};
+  for (const auto& [id, name] : names) {
+    if (std::ranges::find(name, u8{0}) != name.end()) return std::nullopt;
+    table.push_back(static_cast<u8>(id));
+    table.push_back(static_cast<u8>(id >> 8));
+    append(table, name);
+    table.push_back(0);
+  }
+  for (const auto& [code, body] : {std::pair<u16, std::span<const u8>>(EXPORT_ASSETS, table),
+                                   std::pair<u16, std::span<const u8>>(DO_ABC, abc),
+                                   std::pair<u16, std::span<const u8>>(SYMBOL_CLASS, table)}) {
+    const std::optional<std::vector<u8>> whole = tag_bytes(code, body);
+    if (!whole) return std::nullopt;
+    append(added, *whole);
+  }
+
+  // Before the first frame ends; a movie of one frame may not say so.
+  auto at = std::ranges::find_if(tags_, [](const Tag& tag) { return tag.code == SHOW_FRAME; });
+  if (at == tags_.end()) at = std::ranges::find_if(tags_, [](const Tag& tag) { return tag.code == END; });
+  if (at == tags_.end() || at->start > bytes_.size()) return std::nullopt;
+  const usize show_frame = at->start;
+  std::vector<u8> out;
+  out.reserve(bytes_.size() + added.size());
+  append(out, bytes_.first(show_frame));
+  append(out, added);
+  append(out, bytes_.subspan(show_frame));
   if (out.size() > std::numeric_limits<u32>::max() || out.size() < 8) return std::nullopt;
   const u32 len = static_cast<u32>(out.size());
   for (usize i = 0; i < 4; ++i) out[4 + i] = static_cast<u8>(len >> (8 * i));

@@ -7,8 +7,11 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <format>
 #include <limits>
 #include <unordered_set>
+
+#include "larp/formats/abc.h"
 
 // The label's arithmetic is the Rust's, operation by operation: no fused
 // multiply-add in its place.
@@ -545,6 +548,209 @@ std::expected<std::vector<u8>, Refusal> key_caps_with(std::span<const u8> bytes,
   std::optional<std::vector<u8>> replaced = movie.replace_shapes(bodies);
   if (!replaced) return std::unexpected(Refusal::Unreadable);
   return std::move(*replaced);
+}
+
+namespace {
+
+/// The base of the live icon classes.
+constexpr std::string_view LIVE_BASE = "larp_live.LiveIcon";
+
+/// Defines the live icon classes in `abc`: the markers, the base, and for
+/// each number of `numbers` a live class whose instances hold an instance of
+/// that icon in each look (the class of each look of LOOKS) and show the one
+/// whose marker the probe answers with, frame by frame.
+bool live_classes(abc::Abc& abc, std::span<const std::pair<u32, std::array<std::string, 3>>> numbers) {
+  // Qualified: the parameter `abc` hides the namespace.
+  using ::larp::abc::Body;
+  using ::larp::abc::Code;
+  constexpr std::span<const ::larp::abc::Named> kAncestry = ::larp::abc::SPRITE_ASSET_ANCESTRY;
+  const std::vector<u32> object = abc.ancestry(kAncestry.first(1));
+  const std::vector<u32> sprite = abc.ancestry(kAncestry.first(6));
+  std::array<u32, 3> markers{};
+  for (usize i = 0; i < markers.size(); ++i) {
+    const std::optional<u32> marker = abc.class_name(LOOK_MARKERS[i]);
+    if (!marker) return false;
+    markers[i] = *marker;
+  }
+  for (const u32 marker : markers) {
+    Code code;
+    code.getlocal(0).pushscope().getlocal(0).constructsuper(0).returnvoid();
+    if (!abc.define_class(marker, object, Body{.parameters = 0, .max_stack = 1, .locals = 1, .code = std::move(code)},
+                          {}, {}))
+      return false;
+  }
+  const std::optional<u32> base = abc.class_name(LIVE_BASE);
+  if (!base) return false;
+  const std::array<u32, 3> slots = {abc.qname("", "larpLook0"), abc.qname("", "larpLook1"), abc.qname("", "larpLook2")};
+  const u32 frame = abc.qname("", "larpFrame");
+  const u32 add_child = abc.qname("", "addChild");
+  const u32 add_listener = abc.qname("", "addEventListener");
+  const u32 enter_frame = abc.string("enterFrame");
+  const u32 domain = abc.qname("flash.system", "ApplicationDomain");
+  const u32 current_domain = abc.qname("", "currentDomain");
+  const u32 get_definition = abc.qname("", "getDefinition");
+  const u32 probe = abc.string(LOOK_PROBE);
+  const u32 visible = abc.qname("", "visible");
+
+  // constructor(xbox, keys, playstation): an instance of each, added as
+  // children; the frame handler run now and on every frame (a weak
+  // listener, so the icon is not kept alive by it).
+  Code constructor;
+  constructor.getlocal(0).pushscope().getlocal(0).constructsuper(0);
+  for (usize index = 0; index < slots.size(); ++index)
+    constructor.getlocal(0).getlocal(static_cast<u8>(index + 1)).construct(0).setproperty(slots[index]);
+  for (const u32 slot : slots) constructor.getlocal(0).getlocal(0).getproperty(slot).callpropvoid(add_child, 1);
+  constructor.getlocal(0)
+      .pushstring(enter_frame)
+      .getlocal(0)
+      .getproperty(frame)
+      .pushfalse()
+      .pushbyte(0)
+      .pushtrue()
+      .callpropvoid(add_listener, 5)
+      .getlocal(0)
+      .pushnull()
+      .callpropvoid(frame, 1)
+      .returnvoid();
+  // larpFrame(event): the look picked now is the marker the probe gives;
+  // each look's instance is visible when it is that look's, the Xbox one
+  // also when the probe gives neither other marker.
+  Code on_frame;
+  on_frame.getlocal(0)
+      .pushscope()
+      .getlex(domain)
+      .getproperty(current_domain)
+      .pushstring(probe)
+      .callproperty(get_definition, 1)
+      .setlocal(2);
+  for (usize look = 1; look < 3; ++look)
+    on_frame.getlocal(0).getproperty(slots[look]).getlocal(2).getlex(markers[look]).strictequals().setproperty(visible);
+  on_frame.getlocal(0)
+      .getproperty(slots[0])
+      .getlocal(2)
+      .getlex(markers[1])
+      .strictequals()
+      .not_()
+      .getlocal(2)
+      .getlex(markers[2])
+      .strictequals()
+      .not_()
+      .bitand_()
+      .convert_b()
+      .setproperty(visible)
+      .returnvoid();
+  std::vector<std::pair<u32, Body>> methods;
+  methods.emplace_back(frame, Body{.parameters = 1, .max_stack = 6, .locals = 3, .code = std::move(on_frame)});
+  if (!abc.define_class(*base, sprite,
+                        Body{.parameters = 3, .max_stack = 8, .locals = 4, .code = std::move(constructor)}, slots,
+                        std::move(methods)))
+    return false;
+
+  std::vector<u32> live_ancestry = sprite;
+  live_ancestry.push_back(*base);
+  for (const auto& [number, classes] : numbers) {
+    const std::optional<u32> name = abc.class_name(icon_class(LIVE_PLATFORM, number));
+    if (!name) return false;
+    Code code;
+    code.getlocal(0).pushscope().getlocal(0);
+    for (const std::string& class_text : classes) {
+      const std::optional<u32> look_class = abc.class_name(class_text);
+      if (!look_class) return false;
+      code.getlex(*look_class);
+    }
+    code.constructsuper(3).returnvoid();
+    if (!abc.define_class(*name, live_ancestry,
+                          Body{.parameters = 0, .max_stack = 4, .locals = 1, .code = std::move(code)}, {}, {}))
+      return false;
+  }
+  return true;
+}
+
+bool starts_with(std::span<const u8> name, std::string_view prefix) {
+  return name.size() >= prefix.size() && std::equal(prefix.begin(), prefix.end(), name.begin());
+}
+
+}  // namespace
+
+std::string_view alternate_platform(Look look) noexcept {
+  if (!look) return "platform_xbox";
+  return *look == Style::KeyCaps ? "platform_keys" : "platform_ps5x";
+}
+
+usize look_index(Look look) noexcept {
+  if (!look) return 0;
+  return *look == Style::KeyCaps ? 1 : 2;
+}
+
+std::string icon_class(std::string_view platform, u32 number) {
+  constexpr std::string_view kTitlePlatform = "platform_xbsx";
+  return std::format("{}{}{}", platform, ICON_CLASS.substr(kTitlePlatform.size()), number);
+}
+
+std::expected<std::pair<std::vector<u8>, std::vector<Exported>>, Refusal> with_alternates(
+    std::span<const u8> base, std::span<const std::pair<Look, std::span<const u8>>> looks) {
+  const std::optional<gfx::Movie> movie = gfx::Movie::parse(base);
+  if (!movie) return std::unexpected(Refusal::NotIconMovie);
+  std::vector<std::pair<Look, Icons>> read;
+  read.reserve(looks.size());
+  for (const auto& [look, bytes] : looks) {
+    std::expected<Icons, Refusal> icons = read_icons(bytes);
+    if (!icons) return std::unexpected(icons.error());
+    read.emplace_back(look, std::move(*icons));
+  }
+  std::vector<gfx::SpriteCopy> copies;
+  std::vector<Exported> exported;
+  exported.reserve(read.size());
+  for (const auto& [look, icons] : read) {
+    std::unordered_map<u32, u16> sprites;
+    const auto classes = icons.movie.classes();
+    if (!classes) return std::unexpected(Refusal::Unreadable);
+    for (const auto& [sprite, name] : *classes) {
+      if (!starts_with(name, ICON_CLASS)) continue;
+      if (const std::optional<u32> number = icon_number(name)) sprites.try_emplace(*number, sprite);
+    }
+    u64 numbers = 0;
+    for (const auto& icon : icons.icons) {
+      const u32 number = icon.first;
+      const auto sprite = sprites.find(number);
+      if (sprite == sprites.end() || number >= 64) continue;
+      const std::string class_text = icon_class(alternate_platform(look), number);
+      copies.push_back(gfx::SpriteCopy{
+          .from = &icons.movie, .sprite = sprite->second, .class_name = std::vector<u8>(class_text.begin(), class_text.end())});
+      numbers |= u64{1} << number;
+    }
+    exported.push_back(Exported{.look = look, .numbers = numbers});
+  }
+  if (copies.empty()) return std::unexpected(Refusal::NothingDrawn);
+  abc::Abc abc;
+  for (const gfx::SpriteCopy& copy : copies) {
+    const std::string_view class_text(reinterpret_cast<const char*>(copy.class_name.data()), copy.class_name.size());
+    if (!abc.sprite_asset(class_text)) return std::unexpected(Refusal::Unreadable);
+  }
+  // A live class for each icon some look has; a look without it shows the
+  // first look that has it.
+  u64 any = 0;
+  for (const Exported& look : exported) any |= look.numbers;
+  std::vector<std::pair<u32, std::array<std::string, 3>>> live;
+  for (u32 number = 0; number < 64; ++number) {
+    const u64 bit = u64{1} << number;
+    if ((any & bit) == 0) continue;
+    const auto first_with = std::ranges::find_if(exported, [&](const Exported& look) { return (look.numbers & bit) != 0; });
+    const Look first = first_with != exported.end() ? first_with->look : Look{};
+    std::array<std::string, 3> classes;
+    for (usize i = 0; i < LOOKS.size(); ++i) {
+      const bool has = std::ranges::any_of(
+          exported, [&](const Exported& look) { return look.look == LOOKS[i] && (look.numbers & bit) != 0; });
+      classes[i] = icon_class(alternate_platform(has ? LOOKS[i] : first), number);
+    }
+    live.emplace_back(number, std::move(classes));
+  }
+  if (!live_classes(abc, live)) return std::unexpected(Refusal::Unreadable);
+  const std::optional<std::vector<u8>> body = std::move(abc).do_abc();
+  if (!body) return std::unexpected(Refusal::Unreadable);
+  std::optional<std::vector<u8>> combined = movie->with_sprite_copies(copies, *body);
+  if (!combined) return std::unexpected(Refusal::Unreadable);
+  return std::pair(std::move(*combined), std::move(exported));
 }
 
 std::optional<std::vector<Contour<EmPoint>>> outline_contours(std::span<const u8> bytes) {

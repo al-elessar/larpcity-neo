@@ -31,6 +31,8 @@ inline constexpr u16 DEFINE_BUTTON_2 = 34;
 inline constexpr u16 DEFINE_SPRITE = 39;
 inline constexpr u16 PLACE_OBJECT_3 = 70;
 inline constexpr u16 SYMBOL_CLASS = 76;
+inline constexpr u16 EXPORT_ASSETS = 56;
+inline constexpr u16 DO_ABC = 82;
 
 /// The bytes of a movie's header: `GFX`, a version and the movie's length.
 inline constexpr usize HEADER_BYTES = 8;
@@ -183,6 +185,17 @@ struct ShapeLook {
   friend constexpr bool operator==(const ShapeLook&, const ShapeLook&) = default;
 };
 
+class Movie;
+
+/// A sprite of a movie, to copy into another one under a class name
+/// (Movie::with_sprite_copies).
+struct SpriteCopy {
+  const Movie* from = nullptr;
+  u16 sprite = 0;
+  /// The full class name, package and all, without a NUL.
+  std::vector<u8> class_name;
+};
+
 /// An uncompressed movie with its top-level tags listed. It views the bytes
 /// it was parsed from, which must outlive it.
 class Movie {
@@ -226,8 +239,27 @@ class Movie {
   /// or a body names no `DefineShape3` or more than one.
   [[nodiscard]] std::optional<std::vector<u8>> replace_shapes(std::span<const ShapeBody> bodies) const;
 
+  /// A copy of the movie that also defines a copy of each sprite of
+  /// `copies` (and of the shapes it places) under new character ids,
+  /// exported under its class name, with `abc` (a `DoABC` body, as
+  /// abc::Abc makes) defining those classes. The new tags go before the
+  /// first `ShowFrame` (or the end, in a movie without one); every other tag
+  /// is as it was. nullopt when a sprite is not one `DefineSprite` of its
+  /// movie, places anything but shapes each defined once there, uses
+  /// `PlaceObject3`, or the ids run out.
+  [[nodiscard]] std::optional<std::vector<u8>> with_sprite_copies(std::span<const SpriteCopy> copies,
+                                                                  std::span<const u8> abc) const;
+
  private:
   Movie() = default;
+
+  /// The body of the one top-level tag with `code` whose body starts with
+  /// the character `id`; nullopt when there is none or more than one.
+  [[nodiscard]] std::optional<std::span<const u8>> defined(u16 code, u16 id) const;
+
+  /// The highest character id the movie defines or names in a class or
+  /// export table.
+  [[nodiscard]] std::optional<u16> highest_character() const;
 
   std::span<const u8> bytes_;
   usize first_ = 0;

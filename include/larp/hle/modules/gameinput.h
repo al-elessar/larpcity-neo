@@ -160,6 +160,34 @@ class Source {
 /// something since the start.
 extern std::atomic<bool> HOST_PAD_USED;
 
+/// The kind of device the player used last, for prompts that follow it
+/// (`LARP_PROMPTS=auto`; upstream larp #3135). Its value is its code.
+enum class LastInput : u8 {
+  /// A key, a mouse button or a mouse movement.
+  KeyboardMouse = 1,
+  /// A host pad read through XInput or SDL, which do not say what it is.
+  Pad = 2,
+  /// A DualSense or DualShock 4 read over native HID (upstream's; this
+  /// build reads none, so nothing notes it).
+  PlayStationPad = 3,
+};
+
+/// The LastInput of `code`; nullopt for 0 (nothing used) and any other.
+[[nodiscard]] constexpr std::optional<LastInput> last_input_of(u8 code) noexcept {
+  switch (code) {
+    case 1: return LastInput::KeyboardMouse;
+    case 2: return LastInput::Pad;
+    case 3: return LastInput::PlayStationPad;
+    default: return std::nullopt;
+  }
+}
+
+/// Notes `input` as the device used last.
+void note_input(LastInput input) noexcept;
+
+/// The kind of device the player used last; nullopt until any is used.
+[[nodiscard]] std::optional<LastInput> last_input() noexcept;
+
 /// Which controls the keys are mapped by (gameinput/controls.h's Mode; the
 /// header is not included here, it includes this one).
 namespace controls {

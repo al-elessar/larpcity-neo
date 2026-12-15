@@ -104,6 +104,7 @@ larp_library(larp_formats
   src/formats/xma.cpp
   src/formats/texture.cpp
   src/formats/gfx.cpp
+  src/formats/abc.cpp
   ${LARP_BCPACK_CPP})
 target_link_libraries(larp_formats PUBLIC larp_core)
 # Issue #28: MSVC 19.50 and later (Visual Studio 18) at /O2 build a deflate.cpp that cannot decode
@@ -135,7 +136,9 @@ larp_library(larp_game
   $<$<PLATFORM_ID:Windows>:src/game/prompts_font_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/game/prompts_hook_win.cpp>
   src/game/debug.cpp)
-target_link_libraries(larp_game PUBLIC larp_formats $<$<PLATFORM_ID:Windows>:gdi32>)
+target_link_libraries(larp_game PUBLIC larp_formats $<$<PLATFORM_ID:Windows>:gdi32>
+  # The class lookup's detour (prompts_hook_win.cpp).
+  PRIVATE $<$<PLATFORM_ID:Windows>:larp_loader>)
 
 # larp-pipeline: content-addressed conversion cache.
 larp_library(larp_pipeline
@@ -800,6 +803,7 @@ if(LARP_TESTS)
     tests/unit/formats/texture_test.cpp
     tests/unit/formats/deflate_test.cpp
     tests/unit/formats/gfx_test.cpp
+    tests/unit/formats/abc_test.cpp
     tests/unit/game/prompts_test.cpp)
   target_include_directories(larp_unit PRIVATE tests/unit)
   target_compile_definitions(larp_unit PRIVATE LARP_SOURCE_ROOT="${PROJECT_SOURCE_DIR}")

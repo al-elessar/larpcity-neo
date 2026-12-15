@@ -1,6 +1,7 @@
 // The prompt style's choice, apart from what it reads from the host (the
 // released Rust build's run.rs, 06c7b857: `prompts_asked` and
-// `pick_prompt_style`; larp-hle's `playstation::in_path`); see prompts.h.
+// `pick_prompt_style`; larp-hle's `playstation::in_path`; upstream larp
+// #3135's `follow_last_input`); see prompts.h.
 #include "prompts.h"
 
 #include "larp/core/switch.h"
@@ -27,6 +28,18 @@ std::optional<Style> pick_prompt_style(ControlsMode mode, const std::function<bo
   if (playstation_pad()) return Style::PlayStation;
   if (mode == ControlsMode::Pad || xinput_pad()) return std::nullopt;
   return Style::KeyCaps;
+}
+
+std::optional<Style> follow_last_input(std::optional<hle::gameinput::LastInput> last, std::optional<Style> at_start) {
+  using hle::gameinput::LastInput;
+  if (!last) return at_start;
+  switch (*last) {
+    case LastInput::KeyboardMouse: return Style::KeyCaps;
+    case LastInput::PlayStationPad: return Style::PlayStation;
+    case LastInput::Pad: break;
+  }
+  if (at_start == std::optional<Style>(Style::PlayStation)) return Style::PlayStation;
+  return std::nullopt;
 }
 
 bool playstation_pad_in_path(std::string_view path) {

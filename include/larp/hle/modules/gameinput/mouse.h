@@ -129,6 +129,18 @@ bool handle_window_message(void* hwnd, u32 message, uptr wparam, iptr lparam);
 /// The pure parts, for the implementation and its tests.
 namespace detail {
 
+/// The fewest counts one raw mouse packet moves for the mouse to count as
+/// used (gameinput::last_input): a nudged desk does not switch the prompts
+/// (upstream larp #3135).
+inline constexpr i32 DELIBERATE_MOTION_COUNTS = 4;
+
+/// Whether one raw packet of `dx`, `dy` counts as the player using the mouse.
+[[nodiscard]] constexpr bool deliberate_motion(i32 dx, i32 dy) noexcept {
+  const i64 x = dx < 0 ? -static_cast<i64>(dx) : dx;
+  const i64 y = dy < 0 ? -static_cast<i64>(dy) : dy;
+  return x + y >= DELIBERATE_MOTION_COUNTS;
+}
+
 // The mouse buttons held (the Rust's `MB_*`; those names are <windows.h>'s).
 inline constexpr u32 BUTTON_LEFT = 1u << 0;
 inline constexpr u32 BUTTON_RIGHT = 1u << 1;

@@ -1,7 +1,11 @@
 // Key-cap prompts (larp/game/prompts.h, larp/core/pad.h): the tests of the
 // released Rust build's larp-game prompts.rs, prompts/font.rs and
-// prompts/hook.rs and of larp-core pad.rs (06c7b857), on hand-built movies.
+// prompts/hook.rs and of larp-core pad.rs (06c7b857), and of what upstream
+// larp #3135 added to them, on hand-built movies.
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <bit>
 #include <chrono>
 #include <cstring>
 #include <format>
@@ -128,7 +132,7 @@ Parts parts(const Icons& icons) {
     u16 depth = 1;
     for (const u16 shape : icons[index].second) placed.push_back(place(depth++, shape));
     p.sprites.emplace_back(sprite, std::move(placed));
-    p.classes.emplace_back(sprite, std::format("icon_{}", icons[index].first));
+    p.classes.emplace_back(sprite, std::format("{}{}", pd::ICON_CLASS, icons[index].first));
   }
   return p;
 }
@@ -524,6 +528,58 @@ TEST(prompts_a_label_with_a_character_without_a_glyph_is_not_drawn) {
   CHECK(!pd::label({}, squares(U"A")).has_value());
 }
 
+TEST(prompts_the_served_icon_movie_exports_every_look_under_its_own_classes) {
+  const Bytes own = icon_movie(known_icons());
+  const auto keys = key_caps(own);
+  REQUIRE(keys.has_value());
+  const std::pair<pd::Look, std::span<const u8>> looks[] = {{std::nullopt, own}, {prompts::Style::KeyCaps, *keys}};
+
+  const auto made = pd::with_alternates(*keys, looks);
+  REQUIRE(made.has_value());
+  const auto& [combined, exported] = *made;
+
+  // A whole movie, its length in its header.
+  const auto movie = gfx::Movie::parse(combined);
+  REQUIRE(movie.has_value());
+  const auto classes = movie->classes();
+  const auto sprites = movie->sprites();
+  REQUIRE(classes.has_value() && sprites.has_value());
+  const auto& counts = movie->shape_counts();
+  for (const pd::Exported& look : exported) {
+    CHECK(std::popcount(look.numbers) >= 20);
+    for (u32 number = 0; number < 64; ++number) {
+      if ((look.numbers & (u64{1} << number)) == 0) continue;
+      const std::string name = std::format("{}{}{}", pd::alternate_platform(look.look),
+                                           pd::ICON_CLASS.substr(std::string_view("platform_xbsx").size()), number);
+      const auto named = std::ranges::find_if(*classes, [&](const auto& entry) {
+        return std::string_view(reinterpret_cast<const char*>(entry.second.data()), entry.second.size()) == name;
+      });
+      REQUIRE(named != classes->end());
+      // A sprite of its own, placing shapes of its own.
+      const auto sprite = std::ranges::find_if(*sprites, [&](const gfx::Sprite& s) { return s.id == named->first; });
+      REQUIRE(sprite != sprites->end());
+      for (const gfx::Placement& placement : sprite->placements) {
+        if (placement.change.kind != gfx::Change::Kind::Place) continue;
+        const auto count = counts.find(placement.change.character);
+        CHECK(count != counts.end() && count->second == 1);
+      }
+    }
+  }
+  // The title's own classes are kept, showing the base look.
+  const auto base = gfx::Movie::parse(*keys);
+  REQUIRE(base.has_value());
+  const auto base_classes = base->classes();
+  REQUIRE(base_classes.has_value());
+  for (const auto& [id, class_name] : *base_classes) {
+    CHECK(std::ranges::any_of(*classes, [&](const auto& entry) {
+      return entry.first == id && std::ranges::equal(entry.second, class_name);
+    }));
+  }
+  REQUIRE(exported.size() == 2);
+  CHECK(!exported[0].look.has_value());
+  CHECK(exported[1].look == std::optional(prompts::Style::KeyCaps));
+}
+
 TEST(prompts_a_class_name_gives_the_number_after_its_last_underscore) {
   const auto number = [](std::string_view name) {
     return pd::icon_number(std::span<const u8>(reinterpret_cast<const u8*>(name.data()), name.size()));
@@ -807,10 +863,35 @@ TEST(prompts_hook_only_two_kinds_of_request_are_acted_on) {
   for (const u32 kind : {1u, 2u, 4u, 0xFFFFFFFFu}) CHECK(!hk::request_of(kind).has_value());
 }
 
+namespace {
+
+/// What the test's pick gives: 0 the title's own, 1 key caps, 2
+/// PlayStation symbols.
+std::atomic<int> g_wanted{1};
+
+void want(std::optional<prompts::Style> style) {
+  g_wanted.store(!style ? 0 : *style == prompts::Style::KeyCaps ? 1 : 2, std::memory_order_relaxed);
+}
+
+std::span<const u8> bytes_of(std::string_view text) {
+  return std::span<const u8>(reinterpret_cast<const u8*>(text.data()), text.size());
+}
+
+}  // namespace
+
 TEST(prompts_hook_a_movie_loaded_by_name_is_answered_with_the_redrawn_copy_of_what_the_store_holds) {
   // The labels are drawn with the host's fonts, as in the title.
   REQUIRE(hk::set_title(&build_address, &assign_string));
   CHECK(!hk::set_title(&build_address, &assign_string));
+  // Key caps are the one style this build draws.
+  REQUIRE(hk::set_choice({prompts::Style::KeyCaps}, []() -> std::optional<prompts::Style> {
+    switch (g_wanted.load(std::memory_order_relaxed)) {
+      case 1: return prompts::Style::KeyCaps;
+      case 2: return prompts::Style::PlayStation;
+      default: return std::nullopt;
+    }
+  }));
+  CHECK(!hk::set_choice({}, {}));
   const std::vector<u64> name = block("our.movie");
   const Bytes icons = icon_movie(known_icons());
   const Bytes again = icons;
@@ -849,4 +930,128 @@ TEST(prompts_hook_a_movie_loaded_by_name_is_answered_with_the_redrawn_copy_of_wh
   CHECK(ask(0, name, replaced) == nothing);
   CHECK(ask(3, name, one) == nothing);
   CHECK(ask(3, name, two) == served);
+
+  // The look is picked again on every load: the last device used changes
+  // what the next load shows. The title's own Xbox pictures are served as
+  // our copy too, so that it carries every look's alternate classes.
+  want(std::nullopt);
+  const std::vector<std::string> xbox = ask(3, name, two);
+  REQUIRE(xbox.size() == 1);
+  CHECK(xbox != served);
+  const auto xbox_copy = hk::InMemory::parse(xbox[0]);
+  REQUIRE(xbox_copy.has_value());
+  CHECK(xbox_copy->tag == "darner:our.movie");
+  // This build draws no PlayStation symbols: that pick gets the Xbox copy.
+  want(prompts::Style::PlayStation);
+  CHECK(ask(3, name, two) == xbox);
+  want(prompts::Style::KeyCaps);
+  CHECK(ask(3, name, two) == served);
+  want(std::nullopt);
+  CHECK(ask(3, name, two) == xbox);  // each look is made once
+
+  // Every served copy exports each look drawn, and an icon's class is looked
+  // up as its live class, which shows the look picked now: the probe the
+  // live icons ask each frame names that look's marker.
+  const std::array<u64, 3> exported = {hk::exported(0), hk::exported(1), hk::exported(2)};
+  CHECK(exported[0] != 0);
+  CHECK(exported[1] != 0);
+  CHECK(exported[2] == 0);
+  const u32 number = static_cast<u32>(std::countr_zero(exported[1]));
+  const std::string icon = std::format("{}{}", pd::ICON_CLASS, number);
+  const auto live = hk::redirected(bytes_of(icon));
+  REQUIRE(live.has_value());
+  CHECK(*live == pd::icon_class(pd::LIVE_PLATFORM, number));
+  want(prompts::Style::PlayStation);
+  CHECK(hk::redirected(bytes_of(pd::LOOK_PROBE)) == std::optional(pd::LOOK_MARKERS[2]));
+  want(prompts::Style::KeyCaps);
+  CHECK(hk::redirected(bytes_of(pd::LOOK_PROBE)) == std::optional(pd::LOOK_MARKERS[1]));
+  want(std::nullopt);
+  CHECK(hk::redirected(bytes_of(pd::LOOK_PROBE)) == std::optional(pd::LOOK_MARKERS[0]));
+  // Other classes, and icons no copy exports, are looked up as asked.
+  CHECK(!hk::redirected(bytes_of("platform_xbsx.input_icons.Main")).has_value());
+  CHECK(!hk::redirected(bytes_of("rockstar.input_icons.InputIconV2")).has_value());
+  const u64 all = exported[0] | exported[1] | exported[2];
+  REQUIRE(all != ~u64{0});
+  const u32 missing = static_cast<u32>(std::countr_one(all));
+  CHECK(!hk::redirected(bytes_of(std::format("{}{}", pd::ICON_CLASS, missing))).has_value());
+  want(prompts::Style::KeyCaps);
+}
+
+namespace {
+
+/// What the stand-in lookup answers for a name of ours: 0 found, 1 a null
+/// object, 2 a value of another kind.
+std::atomic<u8> g_alternate_answer{0};
+/// The names the stand-in lookup was asked, in order.
+std::vector<std::string> g_asked_names;
+/// The object the stand-in answers for the title's own name.
+constexpr uptr TITLES_CLASS = 0x7171;
+/// The object it answers for a name of ours that is found.
+constexpr uptr OUR_CLASS = 0x0042;
+
+/// A value as the lookup writes it: its kind in the first word, an object's
+/// pointer at VALUE_OBJECT_OFFSET_WORDS.
+std::array<u32, 8> value(u32 kind, uptr object) {
+  std::array<u32, 8> words{};
+  words[0] = kind;
+  std::memcpy(&words[hk::VALUE_OBJECT_OFFSET_WORDS], &object, sizeof object);
+  return words;
+}
+
+uptr object_of(const std::array<u32, 8>& out) {
+  uptr object = 0;
+  std::memcpy(&object, &out[hk::VALUE_OBJECT_OFFSET_WORDS], sizeof object);
+  return object;
+}
+
+/// Stands in for the title's lookup: the title's own names are found; a
+/// name of ours gets g_alternate_answer.
+void stand_in(uptr, uptr, u32* out, const u8* name, u32 len) {
+  const std::string asked(reinterpret_cast<const char*>(name), len);
+  const bool ours = std::ranges::find(pd::LOOK_MARKERS, std::string_view(asked)) != pd::LOOK_MARKERS.end();
+  g_asked_names.push_back(asked);
+  std::array<u32, 8> answer{};
+  if (!ours) {
+    answer = value(hk::VALUE_OBJECT, TITLES_CLASS);
+  } else {
+    switch (g_alternate_answer.load(std::memory_order_relaxed)) {
+      case 0: answer = value(hk::VALUE_OBJECT, OUR_CLASS); break;
+      case 1: answer = value(hk::VALUE_OBJECT, 0); break;
+      default: answer = value(0, 0); break;
+    }
+  }
+  std::memcpy(out, answer.data(), sizeof answer);
+}
+
+}  // namespace
+
+TEST(prompts_hook_a_lookup_of_ours_that_finds_no_class_falls_back_to_the_titles_name) {
+  hk::use_class_lookup(&stand_in);
+  // The live icons' probe is always looked up as a name of ours.
+  const std::string_view asked = pd::LOOK_PROBE;
+  struct Case {
+    u8 answer;
+    uptr expected;
+    usize calls;
+  };
+  for (const Case c : {Case{0, OUR_CLASS, 1}, Case{1, TITLES_CLASS, 2}, Case{2, TITLES_CLASS, 2}}) {
+    g_alternate_answer.store(c.answer, std::memory_order_relaxed);
+    g_asked_names.clear();
+    std::array<u32, 8> out{};
+    hk::class_lookup(0, 0, out.data(), reinterpret_cast<const u8*>(asked.data()), static_cast<u32>(asked.size()));
+    REQUIRE(g_asked_names.size() == c.calls);
+    // Ours is asked first.
+    CHECK(std::ranges::find(pd::LOOK_MARKERS, std::string_view(g_asked_names[0])) != pd::LOOK_MARKERS.end());
+    // Then the title's own name.
+    if (c.calls == 2) CHECK(g_asked_names[1] == asked);
+    CHECK(object_of(out) == c.expected);
+  }
+}
+
+TEST(prompts_hook_only_an_object_with_a_pointer_counts_as_a_found_class) {
+  CHECK(!hk::holds_object(nullptr));
+  CHECK(hk::holds_object(value(hk::VALUE_OBJECT, OUR_CLASS).data()));
+  CHECK(!hk::holds_object(value(hk::VALUE_OBJECT, 0).data()));
+  CHECK(!hk::holds_object(value(0, OUR_CLASS).data()));
+  CHECK(!hk::holds_object(value(hk::VALUE_OBJECT | 0x20, 0).data()));
 }

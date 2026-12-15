@@ -1,6 +1,7 @@
 // What the prompt style's choice reads from the host, and the key-cap hook's
-// placing (the released Rust build's run.rs, 06c7b857); see prompts.h. The
-// choice itself is prompts_style.cpp.
+// placing (the released Rust build's run.rs, 06c7b857, with the live choice
+// of upstream larp #3135); see prompts.h. The choice itself is
+// prompts_style.cpp.
 #include "prompts.h"
 
 #ifndef NOMINMAX
@@ -136,6 +137,26 @@ std::optional<std::string> place(const loader::LoadedImage& image, std::string_v
     case Asked::Kind::Xbox: break;
     case Asked::Kind::Forced: style = asked.style; break;
   }
+  // Under LARP_CONTROLS=auto, `auto` follows the last device used, prompts
+  // already on screen included (upstream larp #3135).
+  const bool live =
+      asked.kind == Asked::Kind::Auto && hle::gameinput::mouse::controls_mode() == ControlsMode::Auto;
+  if (live) {
+    if (const hle::gameinput::controls::Controls* controls = hle::gameinput::controls::active();
+        controls != nullptr && controls->enabled) {
+      game::prompts::use_bound_keys(hle::gameinput::controls::bound_keys_of(controls->keys));
+    }
+    const game::KnownBuild* build = game::identify(blake3_hex);
+    if (build == nullptr) return std::nullopt;
+    const std::optional<Style> at_start = style;
+    // This build draws key caps only: where PlayStation symbols are
+    // picked, the title's own pictures show.
+    const std::expected<void, std::string> placed = game::prompts::hook::install(
+        image.base(), image.info(), build->key_prompts, {Style::KeyCaps},
+        [at_start] { return follow_last_input(hle::gameinput::last_input(), at_start); });
+    if (placed) return std::string("prompts        Following the last device used: hook placed");
+    return std::format("prompts        Following the last device used: {}", placed.error());
+  }
   if (!style) return std::nullopt;
   if (*style == Style::PlayStation) {
     // Not ported (larp/game/prompts.h): the released build draws a
@@ -153,8 +174,8 @@ std::optional<std::string> place(const loader::LoadedImage& image, std::string_v
   }
   const game::KnownBuild* build = game::identify(blake3_hex);
   if (build == nullptr) return std::nullopt;
-  const std::expected<void, std::string> placed =
-      game::prompts::hook::install(image.base(), image.info(), build->key_prompts);
+  const std::expected<void, std::string> placed = game::prompts::hook::install(
+      image.base(), image.info(), build->key_prompts, {Style::KeyCaps}, [] { return std::optional(Style::KeyCaps); });
   if (placed) return std::string("prompts        Keyboard key caps: hook placed");
   return std::format("prompts        Keyboard key caps: {}", placed.error());
 }

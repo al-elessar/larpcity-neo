@@ -51,7 +51,7 @@ class DebugWriter {
   void write(const settings::Target& v);
   void write(const settings::When& v);
   // The prompt hook's offsets: `PointerOffset(1)`, `CodeOffset(2)` and the
-  // struct of both.
+  // struct of them.
   void write(const prompts::PointerOffset& v);
   void write(const prompts::CodeOffset& v);
   void write(const prompts::HookOffsets& v);

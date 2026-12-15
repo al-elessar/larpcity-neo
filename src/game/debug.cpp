@@ -219,6 +219,10 @@ void DebugWriter::write(const prompts::HookOffsets& v) {
   write(v.movie_address_builder);
   raw(", string_assign: ");
   write(v.string_assign);
+  raw(", class_lookup: ");
+  write(v.class_lookup);
+  raw(", class_lookup_entry: ");
+  write(v.class_lookup_entry);
   raw(" }");
 }
 

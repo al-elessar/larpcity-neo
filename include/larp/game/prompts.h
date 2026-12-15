@@ -8,8 +8,11 @@
 // (or the mouse and keyboard bindings, use_bound_keys) binds to the icon's
 // control. hook::install hands the redrawn movie to the title. The movie is
 // recognised by its structure, and nothing of it is kept here. Prompts do
-// not follow rebinding or a device change, and the title's animated prompts
-// keep their own pictures.
+// not follow rebinding. They follow a device change (upstream larp #3135):
+// the movie served carries every look under classes of its own
+// (detail::with_alternates), and the hook answers the title's class lookups
+// with the look picked now (hook::Pick). The title's animated prompts keep
+// their own pictures.
 //
 // Not ported: the released build's other style, a PlayStation pad's symbols
 // (prompts/playstation.rs). `Style::PlayStation` is named so that the
@@ -147,6 +150,57 @@ struct Icon {
 /// The size outlines are taken at.
 inline constexpr i32 EM_PIXELS = 1024;
 
+// ---- every look in one movie (upstream larp #3135) ----
+
+/// A look of the icons: a style drawn, or nullopt for the title's own Xbox
+/// pictures.
+using Look = std::optional<Style>;
+
+/// The start of the class name of each icon of the title's icon movie; the
+/// icon number follows it.
+inline constexpr std::string_view ICON_CLASS = "platform_xbsx.input_icons.Main_Button_";
+
+/// The package prefix the icon classes of a look are copied under, in place
+/// of `platform_xbsx`.
+[[nodiscard]] std::string_view alternate_platform(Look look) noexcept;
+
+/// The looks in the order of LOOK_MARKERS.
+inline constexpr std::array<Look, 3> LOOKS = {std::nullopt, Style::KeyCaps, Style::PlayStation};
+
+/// The index of `look` in LOOKS.
+[[nodiscard]] usize look_index(Look look) noexcept;
+
+/// The package prefix of the live icon classes, which show every look and
+/// keep showing the one picked now.
+inline constexpr std::string_view LIVE_PLATFORM = "platform_live";
+
+/// The class a live icon looks up each frame; the lookup hook answers it
+/// with the marker of the look picked now (LOOK_MARKERS).
+inline constexpr std::string_view LOOK_PROBE = "larp_look.Current";
+
+/// One empty class per look of LOOKS, for the probe to answer with.
+inline constexpr std::array<std::string_view, 3> LOOK_MARKERS = {"larp_look.L0", "larp_look.L1", "larp_look.L2"};
+
+/// The class name of icon `number` under `platform`.
+[[nodiscard]] std::string icon_class(std::string_view platform, u32 number);
+
+/// The icon numbers of one look that a movie made by with_alternates
+/// exports, as bits.
+struct Exported {
+  Look look;
+  u64 numbers = 0;
+  friend bool operator==(const Exported&, const Exported&) = default;
+};
+
+/// `base` (an icon movie, as the title's or redrawn) with a copy of each
+/// icon of every movie of `looks` (the title's icon movie and its redrawn
+/// copies) exported again under that look's alternate_platform, and a live
+/// class for each icon (LIVE_PLATFORM) that shows the look picked now, frame
+/// by frame. An icon is copied when it is one still frame of shapes of its
+/// own; which were is returned, per look.
+[[nodiscard]] std::expected<std::pair<std::vector<u8>, std::vector<Exported>>, Refusal> with_alternates(
+    std::span<const u8> base, std::span<const std::pair<Look, std::span<const u8>>> looks);
+
 }  // namespace detail
 
 /// Glyph outlines from the host's fonts, for the key caps' labels: Segoe UI
@@ -180,16 +234,32 @@ class Fonts {
 /// later loads the icon movie by name is answered with the copy's address;
 /// one that asks while the copy is still being drawn gets the original.
 /// Nothing else about a request changes.
+///
+/// The copy carries every look, each under its own class names. A second
+/// hook (detail::class_lookup) answers the title's lookup of an icon class
+/// with a live icon that holds all the looks and shows the one Pick gives
+/// now, so prompts already on screen follow the last device used (upstream
+/// larp #3135).
 namespace hook {
 
+/// Picks what one load of the icon movie shows: nullopt for the title's own
+/// Xbox pictures.
+using Pick = std::function<std::optional<Style>()>;
+
 /// Replaces the title's movie address pointer with the hook, which answers
-/// with the icon movie redrawn as key caps. The pointer is read and checked,
-/// and the title's functions kept, before it is written. The error is why
-/// the hook was not placed, as the Rust words it.
+/// each load of the icon movie with it redrawn in the style `pick` gives
+/// then, one of `styles`; the title's own movie when `pick` gives none or a
+/// style not in `styles`. (This build draws key caps only: PlayStation in
+/// `styles` is dropped.) The pointer is read and checked, and the title's
+/// functions kept, before it is written. The error is why the hook was not
+/// placed, as the Rust words it. The class lookup is detoured too; when
+/// that cannot be done, a warning says so and icons on screen change look
+/// only when the icon movie loads again.
 ///
 /// `base` and `info` are the mapped and bound image of the build `offsets`
 /// belong to, and no title thread runs yet.
-[[nodiscard]] std::expected<void, std::string> install(uptr base, const pe::ImageInfo& info, HookOffsets offsets);
+[[nodiscard]] std::expected<void, std::string> install(uptr base, const pe::ImageInfo& info, HookOffsets offsets,
+                                                      std::vector<Style> styles, Pick pick);
 
 namespace detail {
 
@@ -256,6 +326,48 @@ void movie_address(void* self, UiString* out, const Location* location);
 /// they were set already. `glyph`, when given, draws the labels in place of
 /// the host's fonts.
 bool set_title(BuildAddress* build_address, AssignString* assign_string, GlyphSource glyph = {});
+
+/// For tests: the styles drawn and what picks among them, as install keeps
+/// them; false when they were set already. Until set, key caps are drawn
+/// and picked.
+bool set_choice(std::vector<Style> styles, Pick pick);
+
+/// The UI runtime's `ApplicationDomain.getDefinition`: the VM, the domain,
+/// the value the answer is written to, and the name's bytes and length.
+using ClassLookup = void(uptr vm, uptr domain, u32* out, const u8* name, u32 len);
+
+/// A UI runtime value, as the lookup answers: its kind in the low 5 bits of
+/// the first word, an object's pointer at word 4.
+inline constexpr u32 VALUE_KIND_MASK = 0x1F;
+inline constexpr u32 VALUE_OBJECT = 0xC;
+inline constexpr usize VALUE_OBJECT_OFFSET_WORDS = 4;
+
+/// Whether the lookup's answer at `out` is a class it found: an object with
+/// a pointer. Anything else (a null object, another kind of value) counts as
+/// not found. `out` is null or points at a value of at least
+/// `VALUE_OBJECT_OFFSET_WORDS + 2` words.
+[[nodiscard]] bool holds_object(const u32* out) noexcept;
+
+/// The class to look up in place of `name`: an icon class of the title's
+/// becomes that icon's live class, which shows every look, when every icon
+/// movie served exports it; the live icons' probe becomes the marker of the
+/// look picked now. nullopt for every other name.
+[[nodiscard]] std::optional<std::string_view> redirected(std::span<const u8> name);
+
+/// Which icon numbers the look of `look_index` (prompts::detail::LOOKS) is
+/// exported under in the icon movies served, as bits; none until one is
+/// made.
+[[nodiscard]] u64 exported(usize look_index) noexcept;
+
+/// For tests: the lookup the hook calls for the function as it was.
+void use_class_lookup(ClassLookup* original) noexcept;
+
+/// The second hook: in place of the UI runtime's
+/// `ApplicationDomain.getDefinition(name)`, an icon class of the title's is
+/// looked up as the look picked now (redirected); the title's own name when
+/// that lookup does not answer with a class (holds_object), as for a movie
+/// we did not serve.
+void class_lookup(uptr vm, uptr domain, u32* out, const u8* name, u32 len);
 
 }  // namespace detail
 }  // namespace hook

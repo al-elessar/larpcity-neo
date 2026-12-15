@@ -1,8 +1,11 @@
 // Where a build keeps what the key-cap prompt hook needs (larp-game
 // prompts.rs of the released Rust build, 06c7b857: PointerOffset, CodeOffset,
-// HookOffsets). Apart from prompts.h so that the build list (builds.h) can
-// hold them without the rest.
+// HookOffsets; the class lookup of upstream larp #3135). Apart from prompts.h
+// so that the build list (builds.h) can hold them without the rest.
 #pragma once
+
+#include <algorithm>
+#include <span>
 
 #include "larp/core/base.h"
 
@@ -27,7 +30,15 @@ struct HookOffsets {
   PointerOffset movie_address_builder;
   /// The function that assigns C text to a UI runtime string.
   CodeOffset string_assign;
-  friend constexpr bool operator==(const HookOffsets&, const HookOffsets&) = default;
+  /// The UI runtime's `ApplicationDomain.getDefinition(name)`, through
+  /// which the title's movies look up each icon's class as they show it.
+  CodeOffset class_lookup;
+  /// Its first instructions, whole, with no relative operand.
+  std::span<const u8> class_lookup_entry;
+  friend constexpr bool operator==(const HookOffsets& a, const HookOffsets& b) {
+    return a.movie_address_builder == b.movie_address_builder && a.string_assign == b.string_assign &&
+           a.class_lookup == b.class_lookup && std::ranges::equal(a.class_lookup_entry, b.class_lookup_entry);
+  }
 };
 
 }  // namespace larp::game::prompts

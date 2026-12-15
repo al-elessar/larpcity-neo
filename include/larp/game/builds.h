@@ -96,12 +96,19 @@ struct Tuple3 {
   F(key_prompts, prompts::HookOffsets)
 LARP_GAME_STRUCT(KnownBuild, LARP_GAME_KNOWN_BUILD_FIELDS);
 
+/// The first instructions of the Xbox Series master's class lookup:
+/// push rsi; push rdi; push rbx; sub rsp, 0x60 (upstream larp #3135).
+inline constexpr u8 SERIES_MASTER_CLASS_LOOKUP_ENTRY[] = {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x60};
+
 /// Builds we support: the released Rust build's list (06c7b857; the pinned
-/// reference's is empty).
+/// reference's is empty), with the class lookup of upstream larp #3135.
 inline constexpr KnownBuild KNOWN_BUILDS_ALL[] = {
     {.label = "Xbox Series master",
      .blake3 = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93",
-     .key_prompts = {.movie_address_builder = {0x62f'3388}, .string_assign = {0xeb'ba60}}},
+     .key_prompts = {.movie_address_builder = {0x62f'3388},
+                     .string_assign = {0xeb'ba60},
+                     .class_lookup = {0x58f'2b90},
+                     .class_lookup_entry = SERIES_MASTER_CLASS_LOOKUP_ENTRY}},
 };
 inline constexpr std::span<const KnownBuild> KNOWN_BUILDS{KNOWN_BUILDS_ALL};
 

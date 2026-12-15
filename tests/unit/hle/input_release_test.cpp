@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstring>
 #include <initializer_list>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -881,6 +882,46 @@ TEST(mouse_walk_stick_and_ads_sensitivity) {
 }
 
 // on_the_map_the_wheel_mode_keeps_the_mouse_and_gives_the_map_the_wheel_alone
+TEST(mouse_only_a_deliberate_mouse_movement_counts_as_using_the_mouse) {
+  CHECK(!md::deliberate_motion(0, 0));
+  CHECK(!md::deliberate_motion(1, -2));
+  CHECK(md::deliberate_motion(-4, 0));
+  CHECK(md::deliberate_motion(2, 2));
+  CHECK(md::deliberate_motion(std::numeric_limits<i32>::min(), std::numeric_limits<i32>::min()));
+}
+
+TEST(gameinput_each_last_device_kind_reads_back_and_nothing_used_reads_as_none) {
+  for (const gi::LastInput input : {gi::LastInput::Pad, gi::LastInput::KeyboardMouse, gi::LastInput::PlayStationPad})
+    CHECK(gi::last_input_of(static_cast<u8>(input)) == std::optional(input));
+  CHECK(!gi::last_input_of(0).has_value());
+  CHECK(!gi::last_input_of(4).has_value());
+}
+
+TEST(gameinput_a_host_pad_used_counts_as_the_last_device_whichever_source_reads_it) {
+  // Both host sources, XInput and SDL (a Steam Controller, say, which shows
+  // up only through SDL), feed their readings through Packets::read.
+  const bool used_before = gi::HOST_PAD_USED.load();
+  gi::Packets packets;
+  gi::note_input(gi::LastInput::KeyboardMouse);
+  // A pad at rest, or barely off it, is not a use.
+  gi::PadState rest;
+  rest.left_x = 0.2f;
+  packets.read(1, 1, 0, rest);
+  CHECK(gi::last_input() == std::optional(gi::LastInput::KeyboardMouse));
+  // A button, and a stick pushed, are.
+  gi::PadState button;
+  button.buttons = 0x1000;
+  packets.read(1, 2, 0x1000, button);
+  CHECK(gi::last_input() == std::optional(gi::LastInput::Pad));
+  gi::note_input(gi::LastInput::KeyboardMouse);
+  gi::PadState stick;
+  stick.right_y = -0.9f;
+  packets.read(1, 3, 0, stick);
+  CHECK(gi::last_input() == std::optional(gi::LastInput::Pad));
+  packets.gone(1);
+  gi::HOST_PAD_USED.store(used_before);
+}
+
 TEST(mouse_map_route) {
   using md::map_route;
   using md::MapRoute;

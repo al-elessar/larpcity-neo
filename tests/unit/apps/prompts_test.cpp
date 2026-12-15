@@ -1,7 +1,7 @@
 // The prompt style's choice (apps/larp/prompts.h) and the keys the key caps
 // show (larp/hle/modules/gameinput/bound_keys.h): the tests of the released
-// Rust build's run.rs (`prompt_style_tests`) and of `bound_keys_of` in
-// larp-hle modules/gameinput/mouse.rs (06c7b857).
+// Rust build's run.rs (`prompt_style_tests`, with upstream larp #3135's) and
+// of `bound_keys_of` in larp-hle modules/gameinput/mouse.rs (06c7b857).
 #include <algorithm>
 #include <string>
 #include <string_view>
@@ -67,6 +67,21 @@ TEST(prompts_playstation_pad_shows_playstation_symbols) {
 TEST(prompts_xbox_pad_or_pad_mode_keeps_xbox_prompts) {
   CHECK(!ap::pick_prompt_style(ControlsMode::Auto, &no, &yes).has_value());
   CHECK(!ap::pick_prompt_style(ControlsMode::Pad, &no, &no).has_value());
+}
+
+TEST(prompts_auto_prompts_follow_the_last_device_used) {
+  using hle::gameinput::LastInput;
+  using Picked = std::optional<Style>;
+  for (const Picked at_start : {Picked{}, Picked{Style::KeyCaps}, Picked{Style::PlayStation}}) {
+    // Nothing used yet.
+    CHECK(ap::follow_last_input(std::nullopt, at_start) == at_start);
+    CHECK(ap::follow_last_input(LastInput::KeyboardMouse, at_start) == Picked{Style::KeyCaps});
+    CHECK(ap::follow_last_input(LastInput::PlayStationPad, at_start) == Picked{Style::PlayStation});
+  }
+  // Started on key caps with no pad, then picked up an Xbox pad.
+  CHECK(ap::follow_last_input(LastInput::Pad, Style::KeyCaps) == Picked{});
+  CHECK(ap::follow_last_input(LastInput::Pad, std::nullopt) == Picked{});
+  CHECK(ap::follow_last_input(LastInput::Pad, Style::PlayStation) == Picked{Style::PlayStation});
 }
 
 TEST(prompts_no_controller_shows_key_caps) {

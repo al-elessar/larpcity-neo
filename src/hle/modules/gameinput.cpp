@@ -36,6 +36,15 @@ std::array<std::atomic<u64>, PADS> HOST_PACKETS{};
 std::array<std::atomic<u64>, PADS> HOST_PACKET_STEPS{};
 
 namespace {
+/// LastInput's code; 0 until anything is used.
+std::atomic<u8> g_last_input{0};
+}  // namespace
+
+void note_input(LastInput input) noexcept { g_last_input.store(static_cast<u8>(input), std::memory_order_relaxed); }
+
+std::optional<LastInput> last_input() noexcept { return last_input_of(g_last_input.load(std::memory_order_relaxed)); }
+
+namespace {
 
 using Clock = std::chrono::steady_clock;
 
@@ -188,6 +197,7 @@ void Packets::read(usize slot, u32 packet_now, u32 down_now, const PadState& pad
     down[slot] = down_now;
   }
   g_activity.observe(slot, pad, now());
+  if (pad.pressed()) note_input(LastInput::Pad);
   if (!HOST_PAD_USED.load(std::memory_order_relaxed) && pad.pressed()) {
     HOST_PAD_USED.store(true, std::memory_order_relaxed);
     LARP_LOG(Debug, "gameinput", "input: first activity on a host pad", log_arg("slot", slot));
@@ -502,6 +512,7 @@ struct State {
       }
       keys.clear();
     }
+    if (!keys.empty()) note_input(LastInput::KeyboardMouse);
     bool any_pad = false;
     for (const auto& pad : pads) any_pad = any_pad || pad.has_value();
     const bool now_mapped = !blocked && maps_keys();
