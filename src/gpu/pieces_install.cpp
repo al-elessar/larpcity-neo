@@ -119,6 +119,7 @@ void install() {
 
   shadow::LookupHooks lookup = shadow::lookup_hooks();
   lookup.pieces_holds = holds_any;
+  lookup.pieces_meets = [](u64 start, u64 end) { return meets_reservation(start, end); };
   lookup.pieces_answer = [](u64 address) { return answer(address); };
   shadow::set_lookup_hooks(lookup);
 

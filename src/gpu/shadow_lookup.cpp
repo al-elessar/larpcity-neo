@@ -552,11 +552,29 @@ ShadowRef find(u64 address, u64 len) {
   const u64 width = len > 1 ? len : 1;
   if (address > ~u64{0} - width) return nullptr;
   const u64 end = address + width;
-  if (g_hooks.pieces_holds && g_hooks.pieces_holds(address, len))
-    return g_hooks.pieces_answer ? g_hooks.pieces_answer(address) : nullptr;
+  // A piece's address: its buffer's copy, when the ask ends inside that buffer.
+  // Raw pages and rounded views can reach past a piece, never past its buffer;
+  // bytes made up for pieces are not read through a loose window of title
+  // memory (upstream #5071).
+  const bool piece = g_hooks.pieces_meets ? g_hooks.pieces_meets(address, end)
+                                          : g_hooks.pieces_holds && g_hooks.pieces_holds(address, len);
+  if (piece) {
+    ShadowRef copy = g_hooks.pieces_answer ? g_hooks.pieces_answer(address) : nullptr;
+    if (copy && copy->left(address) < end - address) copy.reset();
+    return copy;
+  }
   if (ShadowRef copy = detail::kept(address, end)) return copy;
   detail::let_go_ended();
   return lookup(address, len, end);
+}
+
+bool keep_mirror(u64 address, u64 len) {
+  const u64 width = len > 1 ? len : 1;
+  if (address > ~u64{0} - width) return false;
+  const u64 end = address + width;
+  if (g_hooks.pieces_meets && g_hooks.pieces_meets(address, end)) return true;
+  const auto table = detail::buffers();
+  return detail::holding_span(table.map, address, end).has_value();
 }
 
 std::optional<u64> zeros() {

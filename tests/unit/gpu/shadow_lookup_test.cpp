@@ -114,6 +114,34 @@ TEST(gpu_shadow_memory_distinguishes_private_commit_and_residency) {
   sh::set_lookup_hooks(before);
 }
 
+// Upstream #5071: the heap pass keeps the ordinary mirror path for a watch
+// that meets the pieces' range or that a registered buffer holds; a piece's
+// copy answers an ask only when the ask ends inside the piece's buffer.
+TEST(gpu_shadow_lookup_keep_mirror_and_a_piece_ask_that_fits) {
+  fresh();
+  static constexpr u64 kBase = 0x7000'0000;
+  static constexpr u64 kBytes = 64 << 10;
+  static sh::ShadowRef piece;
+  piece = sh::Shadow::make(std::make_shared<int>(4), nullptr, 0, kBase, kBytes);
+  sh::LookupHooks h = sh::lookup_hooks();
+  h.pieces_meets = [](u64 start, u64 end) { return start < end && end > kBase && start < kBase + (u64{4} << 20); };
+  h.pieces_answer = [](u64 address) { return address - kBase < kBytes ? piece : nullptr; };
+  sh::set_lookup_hooks(h);
+  CK(sh::keep_mirror(kBase - 1, 2) && !sh::keep_mirror(kBase - 2, 1) && !sh::keep_mirror(~u64{0}, 2));
+  const u64 last = kBase + kBytes - 16;
+  CK(sh::find(last, 16) == piece);
+  CK(sh::find(last, 17) == nullptr && sh::find(kBase + kBytes, 1) == nullptr);
+  // Below the range and meeting it: no window of title memory.
+  CK(sh::find(kBase - 1, 2) == nullptr);
+  // A registered buffer holds the watch.
+  CK(!sh::keep_mirror(0x1'0000'1000, 0x10));
+  sh::register_buffer(1, 0x1'0000'0000, 0x2000);
+  CK(sh::keep_mirror(0x1'0000'1000, 0x10) && !sh::keep_mirror(0x1'0000'1ff8, 0x10));
+  sh::unregister(1, 0x1'0000'0000);
+  piece.reset();
+  done();
+}
+
 TEST(gpu_shadow_lookup_null_page_ask_gets_none_and_counts) {
   fresh();
   CK(sh::find(0x100, 16) == nullptr);

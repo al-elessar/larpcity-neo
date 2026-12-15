@@ -242,11 +242,12 @@ bool readback_written(u64 start) {
   return true;
 }
 
-bool let_go_taken(u64 start) {
+bool let_go_taken(u64 start, std::optional<usize> released_end) {
   std::vector<ShadowRef> gone;
   bool any = false;
   {
     const detail::Writing table = detail::buffers_mut();
+    u64 end = released_end ? static_cast<u64>(*released_end) : start;
     auto [it, last] = at_start(table.map, start);
     while (it != last) {
       if (!it->second.taken) {
@@ -254,10 +255,11 @@ bool let_go_taken(u64 start) {
         continue;
       }
       any = true;
-      descriptor::stage::changed(start, it->second.end);
+      end = std::max(end, it->second.end);
       if (it->second.shadow != nullptr) gone.push_back(std::move(it->second.shadow));
       it = table.map.erase(it);
     }
+    descriptor::stage::changed(start, end);
   }
   const ShadowHooks h = hooks();
   for (ShadowRef& copy : gone) retire(h, std::move(copy));

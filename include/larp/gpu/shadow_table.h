@@ -101,8 +101,11 @@ std::optional<bool> taken_written(u64 start);
 // true if the whole object went up now (else when its copy is made).
 bool readback_written(u64 start);
 // The taken buffer at `start` is released: out of the table with its copy.
-// Whether one was there.
-bool let_go_taken(u64 start);
+// Whether one was there. `[start, released_end)` (regions::untake's answer),
+// and the end of any entry that went, is told as changed even when the table's
+// entry went before the release: the heap pass names a slot it left alone
+// over that memory (upstream #5071).
+bool let_go_taken(u64 start, std::optional<usize> released_end = std::nullopt);
 // The title released the buffer; lists that still hold its copy keep it.
 void unregister(usize resource, u64 start);
 

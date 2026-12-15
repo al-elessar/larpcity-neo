@@ -133,9 +133,9 @@ void reserved(usize base, usize len, u32 kind, u64 flags, u32 protect, bool titl
 // The buffer at `[start, start + len)` of the write-combined heap is the
 // GPU's from now on. False, and nothing changes, if any of it is already.
 bool take(usize start, usize len);
-// The taken buffer at `start` is no longer the GPU's. False if none was
-// taken there.
-bool untake(usize start);
+// The taken buffer at `start` is no longer the GPU's: the end of the released
+// range, none if none was taken there (upstream #5071).
+std::optional<usize> untake(usize start);
 // Taken buffers now and their bytes.
 [[nodiscard]] std::array<u64, 2> taken_now() noexcept;
 // The alias pool's reservations now: (start, end).

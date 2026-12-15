@@ -157,6 +157,28 @@ TEST(pieces_whole_geometry_retries_with_tiles) {
   calls.clear();
 }
 
+// Upstream #5071: whether a view's watch [start, end) meets the pieces'
+// range; it may start below it, unlike an address `answer` is given.
+TEST(pieces_meets_reservation_takes_a_watch_from_below) {
+  const gp::PiecesCalls before = gp::pieces_calls();
+  gp::PiecesCalls c;
+  c.log = [](bool, const std::string&) {};
+  gp::set_pieces_calls(c);
+  constexpr u64 kBase = 0x7000'0000ull;
+  gp::open(static_cast<usize>(kBase), 0);
+  CK(!gp::meets_reservation(kBase - 1, kBase + 1));
+  constexpr u64 kSize = gp::kLarge;
+  gp::open(static_cast<usize>(kBase), static_cast<usize>(kSize));
+  CK(!gp::meets_reservation(kBase - 1, kBase) && gp::meets_reservation(kBase - 1, kBase + 1));
+  CK(!gp::holds(kBase - 1, 2));
+  CK(!gp::meets_reservation(kBase + 1, kBase + 1) && !gp::meets_reservation(kBase + 2, kBase + 1));
+  CK(gp::meets_reservation(kBase + kSize - 1, kBase + kSize + 1) && !gp::meets_reservation(kBase + kSize, kBase + kSize + 1));
+  CK(gp::meets_reservation(0, ~u64{0}) && !gp::meets_reservation(~u64{0} - 1, ~u64{0}));
+  gp::detail::reset_for_tests();
+  gp::open(0, 0);
+  gp::set_pieces_calls(before);
+}
+
 TEST(pieces_made_read_written_released) {
   const gp::PiecesCalls before = gp::pieces_calls();
   gp::PiecesCalls c;

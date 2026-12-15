@@ -36,9 +36,13 @@ bool take(usize start, usize len) {
   g_seen.push_back("take");
   return g_taken.try_emplace(start, start + len).second;
 }
-bool untake(usize start) {
+std::optional<usize> untake(usize start) {
   g_seen.push_back("untake");
-  return g_taken.erase(start) != 0;
+  const auto it = g_taken.find(start);
+  if (it == g_taken.end()) return std::nullopt;
+  const usize end = it->second;
+  g_taken.erase(it);
+  return end;
 }
 bool touches(usize at, usize len) {
   for (const auto& [s, e] : g_taken)
@@ -61,7 +65,7 @@ bo::ObjectRef none_at(usize) { return nullptr; }
 bo::ObjectRef object_at(usize) { return g_object; }
 std::vector<bo::ObjectRef> nothing(usize, usize) { return {}; }
 std::vector<bo::ObjectRef> nothing_of(const bo::ObjectRef&) { return {}; }
-bool let_go_taken(u64) {
+bool let_go_taken(u64, std::optional<usize>) {
   g_seen.push_back("let_go_taken");
   return true;
 }

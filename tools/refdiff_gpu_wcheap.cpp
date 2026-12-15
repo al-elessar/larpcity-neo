@@ -94,10 +94,16 @@ bool sb_take(usize start, usize len) {
   say(" tk{:x}/{:x}={}", start, len, b(v));
   return v;
 }
-bool sb_untake(usize start) {
-  const bool v = g_taken.erase(start) != 0;
+std::optional<usize> sb_untake(usize start) {
+  const auto it = g_taken.find(start);
+  const bool v = it != g_taken.end();
+  std::optional<usize> end;
+  if (v) {
+    end = it->second;
+    g_taken.erase(it);
+  }
   say(" ut{:x}={}", start, b(v));
-  return v;
+  return end;
 }
 bool sb_touches_taken(usize at, usize len) {
   bool v = false;
@@ -249,7 +255,7 @@ void sb_closed(const bo::Object& object, bo::Closed how) { say(" bz{:x}/{}", obj
 
 void sb_register_object(const bo::ObjectRef& object) { say(" sr{:x}", object->start); }
 void sb_let_go_object(const bo::ObjectRef& object) { say(" sg{:x}", object->start); }
-bool sb_let_go_taken(u64 start) {
+bool sb_let_go_taken(u64 start, std::optional<usize>) {
   say(" st{:x}", start);
   return true;
 }

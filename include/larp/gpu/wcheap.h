@@ -105,7 +105,7 @@ struct WcheapCalls {
   bool (*in_coherent)(usize at, usize len) = nullptr;
   bool (*meets_wc_heap)(usize at, usize len) = nullptr;
   bool (*take)(usize start, usize len) = nullptr;
-  bool (*untake)(usize start) = nullptr;
+  std::optional<usize> (*untake)(usize start) = nullptr;
   bool (*touches_taken)(usize at, usize len) = nullptr;
   bool (*in_taken)(usize at, usize len) = nullptr;
   std::vector<usize> (*taken_meeting)(usize at, usize len) = nullptr;
@@ -130,7 +130,7 @@ struct WcheapCalls {
   // gpu/shadow_table.h.
   void (*register_object)(const bufobj::ObjectRef& object) = nullptr;
   void (*let_go_object)(const bufobj::ObjectRef& object) = nullptr;
-  bool (*let_go_taken)(u64 start) = nullptr;
+  bool (*let_go_taken)(u64 start, std::optional<usize> released_end) = nullptr;
   bool (*meets_registered)(usize start, usize len) = nullptr;
   std::optional<bool> (*taken_written)(u64 start) = nullptr;
   bufobj::Closed (*object_written)(const bufobj::ObjectRef& object) = nullptr;

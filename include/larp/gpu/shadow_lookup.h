@@ -80,8 +80,9 @@ struct LookupHooks {
   void (*say)(const std::string& text) = nullptr;
   // host::read_title: title memory at `start` into `into`; false if not readable.
   bool (*read_title)(u64 start, std::span<u8> into) = nullptr;
-  // pieces::holds, pieces::answer.
+  // pieces::holds, pieces::meets_reservation, pieces::answer.
   bool (*pieces_holds)(u64 address, u64 len) = nullptr;
+  bool (*pieces_meets)(u64 start, u64 end) = nullptr;
   ShadowRef (*pieces_answer)(u64 address) = nullptr;
   // copyback::readbacks: of, copy_made, sent_up.
   std::shared_ptr<void> (*readback_of)(usize start, usize len) = nullptr;
@@ -138,6 +139,10 @@ void set_lookup_hooks(const LookupHooks& hooks) noexcept;
 // made on first use. A `len` of 0 or 1 is an ask without a length (a root
 // view: the caller reads on to the copy's end).
 [[nodiscard]] ShadowRef find(u64 address, u64 len);
+// Whether a view watching `[address, address + len)` keeps the ordinary mirror
+// path: it meets the pieces' range, or a registered buffer holds it. Resolves
+// no view and opens no window (draw's heap pass, upstream #5071).
+[[nodiscard]] bool keep_mirror(u64 address, u64 len);
 // `find` (C++ has one kind of answer: a `ShadowRef`).
 [[nodiscard]] inline ShadowRef found(u64 address, u64 len) { return find(address, len); }
 

@@ -711,7 +711,50 @@ struct Picks {
 
   std::optional<Picked> take(u32 slot);
   void put(u32 slot, Picked picked);
+  // An untouched slot over GPU-owned memory (should_skip_stale_taken_slot): kept
+  // with its watch, for the next change or release to name it, but with no copy
+  // for the pass to refresh. A slot with a table entry is deferred only while
+  // `live_table_placed()`: an ended entry, or a view of a resource, goes the
+  // ordinary way. `touches_taken(from, to)`, `has_registered(from, to)` are asked
+  // of the watch. Whether the slot was deferred (upstream #5071).
+  template <class Taken, class Registered, class LivePlaced>
+  bool defer_taken(u32 slot, bool written, Taken&& touches_taken, Registered&& has_registered,
+                   LivePlaced&& live_table_placed);
 };
+
+// Whether the heap pass leaves a slot alone (upstream #5071, #3064): the title
+// did not write it since the last pass, the memory it watched, `[watch.first,
+// watch.second)`, now meets a buffer the GPU owns (a taken one, as a buffer
+// made anew at a renderer reset is), and no registered buffer covers that
+// memory. Mirroring such a slot again made or refreshed a loose window of title
+// memory over the GPU's buffer, whose reads are stale. A slot the title writes
+// again is mirrored as any. `touches_taken` is asked only of an unwritten slot
+// with a watch, `has_registered` only when the watch touches a taken buffer.
+template <class Taken, class Registered>
+[[nodiscard]] bool should_skip_stale_taken_slot(bool was_written, std::pair<u64, u64> watch, Taken&& touches_taken,
+                                                Registered&& has_registered) {
+  if (was_written || watch.second <= watch.first) return false;
+  return touches_taken() && !has_registered();
+}
+
+template <class Taken, class Registered, class LivePlaced>
+bool Picks::defer_taken(u32 slot, bool written, Taken&& touches_taken, Registered&& has_registered,
+                        LivePlaced&& live_table_placed) {
+  const auto it = slots.find(slot);
+  if (it == slots.end()) return false;
+  const std::pair<u64, u64> watch = it->second.watch;
+  if (!should_skip_stale_taken_slot(
+          written, watch, [&] { return touches_taken(watch.first, watch.second); },
+          [&] { return has_registered(watch.first, watch.second); }))
+    return false;
+  if (it->second.entry && !live_table_placed()) return false;
+  if (it->second.copy) {
+    const std::optional<u32> entry = it->second.entry;
+    (void)take(slot);
+    put(slot, Picked{std::nullopt, watch, entry});
+  }
+  return true;
+}
 
 // Drops the per-heap buffer-view cache when a title heap's HostHeap goes.
 void forget_heap(const descriptor::host::HostHeap* host);

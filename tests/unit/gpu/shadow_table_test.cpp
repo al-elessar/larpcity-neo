@@ -149,6 +149,32 @@ TEST(gpu_shadow_table_taken_buffers_replace_upload_and_go) {
   sd::reset();
 }
 
+// Upstream #5071: a release tells the whole range it ended as changed, also
+// when the table's entry went before it, so the heap pass names the slots it
+// left alone over that memory.
+TEST(gpu_shadow_table_let_go_taken_tells_the_released_range) {
+  fresh();
+  // No entry: the range untake answered is told all the same.
+  u64 told = st::seq();
+  CK(!sh::let_go_taken(0x9000, usize{0x9400}));
+  auto changes = st::changes_in(told, st::seq());
+  REQUIRE(changes.has_value() && changes->size() == 1);
+  CK((*changes)[0] == std::pair<u64, u64>{0x9000, 0x9400});
+  // An entry longer than the range told: up to its end.
+  g_class = sh::Registered{sh::Registered::Kind::Taken, false, nullptr};
+  sh::register_buffer(3, 0x2400, 0x800);
+  (void)take_asked();
+  told = st::seq();
+  CK(sh::let_go_taken(0x2400, usize{0x2600}) && entries() == 0);
+  changes = st::changes_in(told, st::seq());
+  REQUIRE(changes.has_value() && changes->size() == 1);
+  CK((*changes)[0] == std::pair<u64, u64>{0x2400, 0x2c00});
+  // Neither: nothing is told.
+  told = st::seq();
+  CK(!sh::let_go_taken(0x5000) && st::seq() == told);
+  sd::reset();
+}
+
 TEST(gpu_shadow_table_buffer_objects_register_write_and_go) {
   fresh();
   sh::register_buffer(1, 0x3000, 0x1000);

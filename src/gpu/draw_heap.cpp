@@ -13,7 +13,9 @@
 #include "larp/gpu/host_report.h"
 #include "larp/gpu/list.h"
 #include "larp/gpu/perf_flags.h"
+#include "larp/gpu/regions.h"
 #include "larp/gpu/shadow_copy.h"
+#include "larp/gpu/shadow_lookup.h"
 
 namespace larp::gpu::draw {
 
@@ -111,6 +113,16 @@ struct HeapReal {
     return out;
   }
   static std::optional<u32> entry_at(u64 handle) { return descriptor::entry_at(handle); }
+  static bool touches_taken(u64 at, u64 len) {
+    return regions::touches_taken(static_cast<usize>(at), static_cast<usize>(len));
+  }
+  static bool keep_mirror(u64 at, u64 len) { return shadow::keep_mirror(at, len); }
+  // A placed view that a table entry holds (draw.rs: View::Placed with resource[0] == 1).
+  static bool live_table_placed(u64 handle) {
+    const std::optional<descriptor::View> v = descriptor::view(handle);
+    const auto* placed = v ? std::get_if<descriptor::Placed>(&*v) : nullptr;
+    return placed != nullptr && placed->resource[0] == 1;
+  }
   static bool unwatched(const ShadowRef& s) { return s->unwatched(); }
   static u64 copy_id(const ShadowRef& s) { return s->id; }
   void refresh(const ShadowRef& s, u64 address, u64 len) const {

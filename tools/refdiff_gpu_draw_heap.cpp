@@ -237,6 +237,11 @@ struct Asks {
     if (i % 3 == 0) return std::nullopt;
     return static_cast<u32>(i / 2) + g_w.vgen % 2;
   }
+  // The pinned Rust predates upstream #5071: no watch meets a taken buffer,
+  // so no slot is deferred and nothing is asked further.
+  static bool touches_taken(u64, u64) { return false; }
+  static bool keep_mirror(u64, u64) { return true; }
+  static bool live_table_placed(u64) { return false; }
   static bool unwatched(const dr::ShadowRef& s) { return g_w.copies[copy_number(s) - 1].second; }
   static u64 copy_id(const dr::ShadowRef& s) { return copy_number(s); }
   static void refresh(const dr::ShadowRef& s, u64 address, u64 len) {

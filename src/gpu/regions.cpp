@@ -691,10 +691,10 @@ bool take(usize start, usize len) {
   return true;
 }
 
-bool untake(usize start) {
+std::optional<usize> untake(usize start) {
   const std::unique_lock guard(g_owned.lock);
   const auto end = g_owned.table.remove_taken(start);
-  if (!end) return false;
+  if (!end) return std::nullopt;
   {
     const std::lock_guard frames(g_taken_frame_lock);
     g_taken_frame.erase(start);
@@ -703,7 +703,7 @@ bool untake(usize start) {
   g_taken_now[1].fetch_sub(*end - start, kRelaxed);
   g_owned.fast.publish(g_owned.table);
   if (left == 0) g_any_taken.store(false, std::memory_order_release);
-  return true;
+  return end;
 }
 
 std::array<u64, 2> taken_now() noexcept { return {g_taken_now[0].load(kRelaxed), g_taken_now[1].load(kRelaxed)}; }

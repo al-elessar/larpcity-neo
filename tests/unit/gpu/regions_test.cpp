@@ -199,7 +199,7 @@ TEST(gpu_regions_untake_clears_any_taken_when_last_buffer_released) {
   CK(rg::in_taken(base, 0x1000));
   CK(rg::touches_taken(base + 0x800, 0x1000));
   CK(rg::taken_now() == std::array<u64, 2>{1, 0x1000});
-  CK(rg::untake(base));
+  CK(rg::untake(base) == std::optional<usize>{base + 0x1000});
   CK(!rg::in_taken(base, 0x1000));
   CK(!rg::touches_taken(base, 0x1000));
   CK(!rd::any_taken());

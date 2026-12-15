@@ -48,7 +48,9 @@ WcheapCalls real_calls() noexcept {
   c.closed = [](const bufobj::Object& object, bufobj::Closed how) { bufobj::closed(object, how); };
   c.register_object = [](const bufobj::ObjectRef& object) { shadow::register_object(object); };
   c.let_go_object = [](const bufobj::ObjectRef& object) { shadow::let_go_object(object); };
-  c.let_go_taken = [](u64 start) { return shadow::let_go_taken(start); };
+  c.let_go_taken = [](u64 start, std::optional<usize> released_end) {
+    return shadow::let_go_taken(start, released_end);
+  };
   c.meets_registered = [](usize start, usize len) { return shadow::meets_registered(start, len); };
   c.taken_written = [](u64 start) { return shadow::taken_written(start); };
   c.object_written = [](const bufobj::ObjectRef& object) { return shadow::object_written(object); };
@@ -247,8 +249,8 @@ std::optional<usize> stale_takes_of(const Resource& resource) {
     if (mine && *mine == start) continue;
     // A readback object's entry goes with its take, as at its release.
     C().rb_released(start);
-    C().untake(start);
-    C().let_go_taken(static_cast<u64>(start));
+    const std::optional<usize> end = C().untake(start);
+    C().let_go_taken(static_cast<u64>(start), end);
     if (g_stale_takes.fetch_add(1, kRelaxed) == 0) {
       C().warn(std::format("a buffer was created over a buffer the GPU owns whose release was not seen: the old one "
                            "is given back (said once; counted) taken={:#x} memory={:#x} len={} bind={:#x}",
@@ -360,12 +362,12 @@ void create_ended(bool ok) {
     if (c.readback) {
       if (!ok) {
         C().rb_released(start);
-        C().untake(start);
-        C().let_go_taken(static_cast<u64>(start));
+        const std::optional<usize> end = C().untake(start);
+        C().let_go_taken(static_cast<u64>(start), end);
       }
     } else if (!ok) {
-      C().untake(start);
-      C().let_go_taken(static_cast<u64>(start));
+      const std::optional<usize> end = C().untake(start);
+      C().let_go_taken(static_cast<u64>(start), end);
     }
   }
 }
@@ -529,12 +531,12 @@ void released(usize memory, u8 cpu_kind) {
   if (const bufobj::ObjectRef object = C().released(memory)) C().let_go_object(object);
   // A readback object (either heap): no longer the GPU's.
   if (C().rb_released(memory)) {
-    C().untake(memory);
-    C().let_go_taken(static_cast<u64>(memory));
+    const std::optional<usize> end = C().untake(memory);
+    C().let_go_taken(static_cast<u64>(memory), end);
     return;
   }
   if (cpu_kind > 1) return;
-  if (C().untake(memory)) C().let_go_taken(static_cast<u64>(memory));
+  if (const std::optional<usize> end = C().untake(memory)) C().let_go_taken(static_cast<u64>(memory), end);
   C().end_origin(finals::Class::WcHeap, memory, finals::Ended::BufferReleased);
 }
 

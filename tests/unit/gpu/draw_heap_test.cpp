@@ -3,9 +3,10 @@
 // sampler heap passed over; heap_buffers' pass once per list and once per
 // frame, every slot at a heap's first pass and the named ones after, the
 // copies refreshed in the order of their numbers over the span their views
-// cover, an unwatched copy at most once a frame. Through the templates with
-// a stand-in of what they ask. The refdiff mode gpu-draw-heap runs them
-// against the Rust's lines.
+// cover, an unwatched copy at most once a frame; a slot the title left alone
+// whose memory a buffer the GPU owns now meets is not mirrored again (upstream
+// #5071). Through the templates with a stand-in of what they ask. The refdiff
+// mode gpu-draw-heap runs them against the Rust's lines.
 #include <algorithm>
 #include <array>
 #include <random>
@@ -50,6 +51,12 @@ struct Fake {
   std::vector<std::tuple<int, u64, u64>> refreshed;
   Host host_heap{7};
   int passes_logged = 0;
+  // What the next pass is told changed; the buffers the GPU owns; whether a
+  // registered buffer holds a watch; the slots mirrored.
+  std::vector<std::pair<u64, u64>> changes;
+  std::vector<std::pair<u64, u64>> taken;
+  bool registered = false;
+  std::vector<u32> mirrored;
 
   u64 list_id() const { return id; }
   bool first_use(usize key) { return used.insert(key).second; }
@@ -66,9 +73,7 @@ struct Fake {
   static usize host_key(const Host& h) { return reinterpret_cast<usize>(&h); }
   static u64 seq() { return 0; }
   static u64 ended_count() { return 0; }
-  static std::optional<std::vector<std::pair<u64, u64>>> changes_in(u64, u64) {
-    return std::vector<std::pair<u64, u64>>{};
-  }
+  std::optional<std::vector<std::pair<u64, u64>>> changes_in(u64, u64) { return std::exchange(changes, {}); }
   static std::optional<std::vector<u32>> ended_in(u64, u64) { return std::vector<u32>{}; }
   std::vector<u32> buffer_changes(const Host&) { return std::exchange(written, {}); }
   std::vector<u32> buffer_slots(const Host&) const {
@@ -77,7 +82,10 @@ struct Fake {
     return out;
   }
   static std::optional<u64> handle(usize, u32 index) { return 0x100 + u64{index}; }
-  static std::optional<u32> mirror(const Host&, u32 index, u64) { return index; }
+  std::optional<u32> mirror(const Host&, u32 index, u64) {
+    mirrored.push_back(index);
+    return index;
+  }
   static std::optional<std::string> device_removed() { return std::nullopt; }
   static std::optional<u32> view(u64 h) { return static_cast<u32>(h); }
   static std::string view_debug(u32 v) { return std::to_string(v); }
@@ -92,6 +100,11 @@ struct Fake {
     return w;
   }
   static std::optional<u32> entry_at(u64) { return std::nullopt; }
+  bool touches_taken(u64 at, u64 len) const {
+    return std::ranges::any_of(taken, [&](const auto& t) { return t.first < at + len && at < t.second; });
+  }
+  bool keep_mirror(u64, u64) const { return registered; }
+  static bool live_table_placed(u64) { return false; }
   bool unwatched(const dr::ShadowRef& s) const { return s == copies[1]; }
   int number(const dr::ShadowRef& s) const { return s == copies[0] ? 1 : 2; }
   u64 copy_id(const dr::ShadowRef& s) const { return static_cast<u64>(number(s)); }
@@ -166,6 +179,111 @@ TEST(draw_heap_heap_buffers) {
     CK(p.passes == 3u && p.views == 4u && p.slots.size() == 4u && p.spans.size() == 2u);
     dr::heap_picks().erase(Fake::host_key(f.host_heap));
   }
+}
+
+// Upstream #5071's decision: only an unwritten slot with a watch that meets a
+// taken buffer and that no registered buffer holds; what is not needed is not
+// asked.
+TEST(draw_heap_stale_taken_slot_decision) {
+  const std::pair<u64, u64> watch{0x1000, 0x2000};
+  CK(dr::should_skip_stale_taken_slot(false, watch, [] { return true; }, [] { return false; }));
+  CK(!dr::should_skip_stale_taken_slot(false, watch, [] { return true; }, [] { return true; }));
+  bool asked_taken = false, asked_registered = false;
+  const auto taken = [&] {
+    asked_taken = true;
+    return true;
+  };
+  const auto registered = [&] {
+    asked_registered = true;
+    return false;
+  };
+  CK(!dr::should_skip_stale_taken_slot(true, watch, taken, registered) && !asked_taken && !asked_registered);
+  CK(!dr::should_skip_stale_taken_slot(false, {0x2000, 0x2000}, taken, registered) && !asked_taken);
+  CK(!dr::should_skip_stale_taken_slot(false, watch, [] { return false; }, registered) && !asked_registered);
+}
+
+// A deferred slot keeps its watch, so a change or release names it again, and
+// no copy; a slot with a table entry is deferred only while the entry names a
+// live placed buffer.
+TEST(draw_heap_defer_taken_keeps_the_watch_without_a_copy) {
+  const auto copy = sh::Shadow::make(std::make_shared<u64>(1), nullptr, 0, 0x3000, 0x1000);
+  const std::pair<u64, u64> watch{0x3000, 0x4000};
+  const auto meets_watch = [&](u64 from, u64 to) { return std::pair{from, to} == watch; };
+  const auto none = [](u64, u64) { return false; };
+  const auto never = [] {
+    CHECK(false);
+    return false;
+  };
+  dr::Picks picks;
+  picks.put(7, dr::Picked{dr::PickedCopy{copy, watch.first, watch.second}, watch, {}});
+  CK(picks.views == 1u && picks.spans.size() == 1u);
+  for (int i = 0; i < 2; ++i) {
+    CK(picks.defer_taken(7, false, meets_watch, none, never));
+    CK(picks.views == 0u && picks.spans.empty() && picks.slots.at(7).watch == watch && !picks.slots.at(7).copy);
+    std::vector<u32> named;
+    picks.changed_slots(std::vector<std::pair<u64, u64>>{{0x3800, 0x3801}}, named);
+    CK(named == std::vector<u32>{7});
+  }
+  CK(!picks.defer_taken(7, true, meets_watch, none, never));
+  CK(!picks.defer_taken(7, false, meets_watch, [](u64, u64) { return true; }, never));
+  CK(!picks.defer_taken(8, false, meets_watch, none, never));
+  dr::Picks table;
+  table.put(7, dr::Picked{{}, watch, 4u});
+  CK(table.by_entry.contains({4u, 7u}));
+  CK(table.defer_taken(7, false, meets_watch, none, [] { return true; }));
+  CK(!table.defer_taken(7, false, meets_watch, none, [] { return false; }));
+  (void)table.take(7);
+  CK(table.by_entry.empty() && table.by_watch.empty());
+}
+
+// Through the pass: slot 0's memory becomes a buffer the GPU owns. Named by a
+// change and not written, it is not mirrored and its copy's span no longer
+// covers it; written again, or held by a registered buffer, it is mirrored as
+// any.
+TEST(draw_heap_pass_leaves_an_untouched_slot_over_a_taken_buffer) {
+  Fake f;
+  St st;
+  st.heaps = {1, 0};
+  dr::HeapPass pass;
+  const auto erase = [&] {
+    const std::lock_guard lock(dr::heap_picks_lock());
+    dr::heap_picks().erase(Fake::host_key(f.host_heap));
+  };
+  const auto pass_at = [&](u64 frame) {
+    f.id = frame;
+    f.used.clear();
+    f.frame_now = frame;
+    f.mirrored.clear();
+    f.refreshed.clear();
+    CK(dr::heap_buffers_by(f, st, pass) == 0xb000u);
+  };
+  erase();
+  pass_at(1);
+  CK(f.mirrored == std::vector<u32>{0, 1, 2, 3});
+  CK(f.refreshed.size() == 2u && f.refreshed[0] == std::tuple<int, u64, u64>{1, 0x1000, 0x30});
+  // A buffer taken over slot 0's watch [0x1000, 0x1010), told as a change.
+  f.taken = {{0x1000, 0x1010}};
+  f.changes = {{0x1000, 0x1010}};
+  pass_at(2);
+  CK(f.mirrored.empty());
+  CK(f.refreshed.size() == 2u && f.refreshed[0] == std::tuple<int, u64, u64>{1, 0x1020, 0x10});
+  {
+    const std::lock_guard lock(dr::heap_picks_lock());
+    const dr::Picks& p = dr::heap_picks().at(Fake::host_key(f.host_heap));
+    CK(p.views == 3u && p.slots.size() == 4u && !p.slots.at(0).copy);
+    CK(p.slots.at(0).watch == std::pair<u64, u64>{0x1000, 0x1010});
+  }
+  // The title writes slot 0 again: mirrored, its copy back in the span.
+  f.written = {0};
+  pass_at(3);
+  CK(f.mirrored == std::vector<u32>{0});
+  CK(f.refreshed.size() == 2u && f.refreshed[0] == std::tuple<int, u64, u64>{1, 0x1000, 0x30});
+  // Not written but held by a registered buffer: mirrored as any.
+  f.changes = {{0x1000, 0x1010}};
+  f.registered = true;
+  pass_at(4);
+  CK(f.mirrored == std::vector<u32>{0});
+  erase();
 }
 
 TEST(draw_heap_changed_slots_match_full_scan) {

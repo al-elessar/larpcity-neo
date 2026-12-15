@@ -136,6 +136,9 @@ void open(usize base, usize len);
 void not_reserved(usize len);
 // Whether `[at, at + len)` starts in the range of pieces' addresses.
 [[nodiscard]] bool holds(u64 at, u64 len) noexcept;
+// Whether `[start, end)` meets the range of pieces' addresses; unlike an
+// address `answer` is given, it may start below it (upstream #5071).
+[[nodiscard]] bool meets_reservation(u64 start, u64 end) noexcept;
 // The vtables of placed and vertex buffer objects (a piece's kind: diagnostics only).
 void classes(usize placed, usize vertex) noexcept;
 // The title makes buffer object `object` over `len` bytes at `system`: its piece's address (nullopt: none).

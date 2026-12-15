@@ -123,7 +123,9 @@ template <class A, class St>
 // seq, ended_count, changes_in, ended_in, buffer_changes, buffer_slots,
 // device_removed, handle, mirror, view, view_debug, removed,
 // log_removal_context, buffer_copy_watched, entry_at, unwatched, copy_id,
-// refresh, debug_log. The cache of picks is draw.h's heap_picks().
+// refresh, debug_log; for a slot not written since the last pass (Picks::
+// defer_taken, upstream #5071) touches_taken(at, len), keep_mirror(at, len)
+// and live_table_placed(handle). The cache of picks is draw.h's heap_picks().
 template <class A, class St>
 [[nodiscard]] std::optional<u64> heap_buffers_by(A& a, St& st, HeapPass& s) {
   const u64 id = a.list_id();
@@ -159,6 +161,11 @@ template <class A, class St>
   std::optional<std::vector<std::pair<u64, u64>>> changes = a.changes_in(picks.seq, seq);
   const std::optional<std::vector<u32>> entries = a.ended_in(picks.ended, ended);
   std::vector<u32> slots = a.buffer_changes(*host);
+  // The slots the title wrote since the last pass, sorted: those are looked at
+  // as any, whatever memory they watched.
+  std::vector<u32> written_slots = slots;
+  std::ranges::sort(written_slots);
+  written_slots.erase(std::unique(written_slots.begin(), written_slots.end()), written_slots.end());
   std::array<u64, 5> why{};
   bool all = true;
   if (picks.passes >= 1 && changes && entries) {
@@ -194,9 +201,17 @@ template <class A, class St>
   bool alive = !s.gone.load(std::memory_order_relaxed) && !a.device_removed().has_value();
   for (usize n = 0; n < slots.size(); ++n) {
     const u32 index = slots[n];
+    const std::optional<u64> handle = a.handle(*heap, index);
+    // A slot the title left alone whose memory is now a buffer the GPU owns
+    // keeps its watch and loses its copy: not mirrored again (upstream #5071).
+    if (picks.defer_taken(
+            index, std::ranges::binary_search(written_slots, index),
+            [&a](u64 from, u64 to) { return a.touches_taken(from, to - from); },
+            [&a](u64 from, u64 to) { return a.keep_mirror(from, to - from); },
+            [&a, &handle] { return handle.has_value() && a.live_table_placed(*handle); }))
+      continue;
     // Kept to the end of the look, as the Rust keeps it.
     [[maybe_unused]] const std::optional<Picked> before = picks.take(index);
-    const std::optional<u64> handle = a.handle(*heap, index);
     decltype(a.mirror(*host, index, u64{})) view;
     if (handle) view = a.mirror(*host, index, *handle);
     std::optional<Picked> now;

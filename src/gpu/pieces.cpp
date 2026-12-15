@@ -615,6 +615,12 @@ bool holds(u64 at, u64 len) noexcept {
   return at - g_range[0].load(kRelaxed) < g_range[1].load(kRelaxed);
 }
 
+bool meets_reservation(u64 start, u64 end) noexcept {
+  const u64 base = g_range[0].load(kRelaxed);
+  const u64 size = g_range[1].load(kRelaxed);
+  return start < end && size != 0 && end > base && (start < base || start - base < size);
+}
+
 void classes(usize placed, usize vertex) noexcept {
   g_classes[0].store(placed, kRelaxed);
   g_classes[1].store(vertex, kRelaxed);
