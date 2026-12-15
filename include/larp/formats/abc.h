@@ -30,6 +30,11 @@ void put_u30(std::vector<u8>& out, u32 value);
 /// the end or sets a bit above the 30-bit limit (upstream larp #5575).
 [[nodiscard]] std::optional<u32> read_u30(std::span<const u8> bytes, usize& at);
 
+/// The variable-length 32-bit value at `at` of `bytes`, as ABC int and uint
+/// pool entries are, `at` moved past it; nullopt when it runs past the end
+/// or does not fit 32 bits (upstream larp #6039).
+[[nodiscard]] std::optional<u32> read_u32(std::span<const u8> bytes, usize& at);
+
 /// `body` (a `DoABC` tag body of ABC 46.16) with each package-qualified
 /// QName of `names` (full names, `package.Name`) renamed `LarpStored_Name`.
 /// Only the local name changes; all other multinames, pool indices and

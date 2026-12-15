@@ -41,11 +41,17 @@ void put_u30(std::vector<u8>& out, u32 value) {
 }
 
 std::optional<u32> read_u30(std::span<const u8> bytes, usize& at) {
+  const std::optional<u32> value = read_u32(bytes, at);
+  if (!value || *value > 0x3FFF'FFFF) return std::nullopt;
+  return value;
+}
+
+std::optional<u32> read_u32(std::span<const u8> bytes, usize& at) {
   u32 value = 0;
   for (u32 shift = 0; shift < 35; shift += 7) {
     if (at >= bytes.size()) return std::nullopt;
     const u8 byte = bytes[at++];
-    if (shift == 28 && (byte & 0xFC) != 0) return std::nullopt;
+    if (shift == 28 && (byte & 0xF0) != 0) return std::nullopt;
     value |= static_cast<u32>(byte & 0x7F) << shift;
     if ((byte & 0x80) == 0) return value;
   }
@@ -66,12 +72,12 @@ std::optional<std::vector<u8>> rename_asset_classes(std::span<const u8> body,
   constexpr std::array<u8, 4> kVersion = {16, 0, 46, 0};
   if (left(at) < 4 || !std::ranges::equal(body.subspan(at, 4), kVersion)) return std::nullopt;
   at += 4;
-  // The int and uint pools.
+  // The int and uint pools: u30 counts, 32-bit entries.
   for (int pool = 0; pool < 2; ++pool) {
     const std::optional<u32> count = uint(at);
     if (!count || *count > left(at) + 1) return std::nullopt;
     for (u32 i = 1; i < *count; ++i) {
-      if (!uint(at)) return std::nullopt;
+      if (!read_u32(body, at)) return std::nullopt;
     }
   }
   const std::optional<u32> doubles_count = uint(at);

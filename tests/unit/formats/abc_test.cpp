@@ -95,6 +95,18 @@ TEST(abc_u30_reader_rejects_bits_above_the_30_bit_limit) {
   CHECK(!abc::read_u30(too_wide, at).has_value());
 }
 
+TEST(abc_u32_reader_takes_the_full_32_bits_but_no_more) {
+  usize at = 0;
+  CHECK(abc::read_u32(Bytes{0xFF, 0xFF, 0xFF, 0xFF, 0x0F}, at) == std::optional<u32>(0xFFFF'FFFF));
+  CHECK(at == 5);
+  at = 0;
+  CHECK(abc::read_u32(Bytes{0x80, 0x80, 0x80, 0x80, 0x04}, at) == std::optional<u32>(0x4000'0000));
+  at = 0;
+  CHECK(!abc::read_u32(Bytes{0xFF, 0xFF, 0xFF, 0xFF, 0x10}, at).has_value());
+  at = 0;
+  CHECK(!abc::read_u32(Bytes{0x80, 0x80, 0x80, 0x80, 0x80}, at).has_value());
+}
+
 TEST(abc_a_sprite_asset_class_is_compiled_as_the_titles_own_are) {
   abc::Abc made;
   REQUIRE(made.sprite_asset("platform_keys.input_icons.Main_Button_33").has_value());
@@ -157,6 +169,32 @@ TEST(abc_malformed_or_unsupported_abc_pools_are_not_rewritten) {
     if (!refused) std::printf("  cut at %zu\n", end);
     CHECK(refused);
   }
+}
+
+TEST(abc_int_and_uint_pool_entries_may_use_the_full_32_bits) {
+  // Int entries are s32 and uint entries u32 (only the counts are u30), so
+  // -1 and 2^30 are ordinary pool values. The writer emits empty int, uint
+  // and double pools; one entry is spliced into each of the first two.
+  abc::Abc made;
+  REQUIRE(made.sprite_asset("platform_xbsx.input_icons.Main_Button_30").has_value());
+  const std::optional<Bytes> good = std::move(made).do_abc();
+  REQUIRE(good.has_value() && good->size() > 12);
+  // Empty int, uint and double pool counts.
+  CHECK((Bytes(good->begin() + 9, good->begin() + 12) == Bytes{0, 0, 0}));
+  Bytes body(good->begin(), good->begin() + 9);
+  for (const int b : {2, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 2, 0x80, 0x80, 0x80, 0x80, 0x04, 0})
+    body.push_back(static_cast<u8>(b));
+  body.insert(body.end(), good->begin() + 12, good->end());
+  // A pool walk that renames nothing still succeeds, unchanged.
+  const std::span<const u8> absent[] = {bytes_of("absent.Main_Button_30")};
+  CHECK(abc::rename_asset_classes(body, absent) == std::optional<Bytes>(body));
+  // Int -1 and uint 2^30 entries do not make the pool unreadable.
+  const std::span<const u8> selected[] = {bytes_of("platform_xbsx.input_icons.Main_Button_30")};
+  const std::optional<Bytes> renamed = abc::rename_asset_classes(body, selected);
+  REQUIRE(renamed.has_value());
+  // The selected class was renamed.
+  const std::string_view stored = "LarpStored_Main_Button_30";
+  CHECK(!std::ranges::search(*renamed, bytes_of(stored)).empty());
 }
 
 TEST(abc_a_class_without_ancestry_is_refused) {
