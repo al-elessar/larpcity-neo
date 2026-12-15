@@ -3,6 +3,7 @@
 // (no host copy, parts that differ, layouts that differ), and the buffer let go of when the view is forgotten. The
 // refdiff mode gpu-texture-alias runs alias against the Rust's lines.
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "check.h"
@@ -18,6 +19,8 @@ namespace {
 
 std::vector<std::string> g_did;
 bool g_first = true, g_used = false, g_offset_differs = false;
+bool g_stale = false;
+u64 g_epoch = 0;
 u16 g_to_mips = 2;
 u16 g_mips = 2, g_layers = 1;  // of every texture but the view's levels
 u32 g_width = 64;
@@ -68,6 +71,45 @@ tx::AliasCalls calls() {
 }
 
 }  // namespace
+
+// upstream larp #6697: the source written, then read, then the view read: the source's use did not change for the
+// copy's read, but its write generation did, so the view is copied again and that generation noted.
+TEST(texture_alias_copies_again_after_a_write_behind_a_read) {
+  tx::AliasCalls c = calls();
+  c.alias_epoch = [](const gpu::list::HostList*, usize placed, usize source) {
+    g_did.push_back("ae" + std::to_string(placed) + "." + std::to_string(source));
+    return std::pair<bool, u64>{g_stale, g_epoch};
+  };
+  c.alias_refreshed = [](const gpu::list::HostList*, usize placed, usize source, u64 epoch) {
+    g_did.push_back("ar" + std::to_string(placed) + "." + std::to_string(source) + "." + std::to_string(epoch));
+  };
+  tx::Held h;
+  const auto* list = reinterpret_cast<const gpu::list::HostList*>(usize{0x10});
+  g_first = true;
+  g_used = false;
+  g_stale = true;
+  g_epoch = 0;
+  g_did.clear();
+  CK(tx::alias_with(c, h, list, 1, 2));
+  CK(g_did.size() == 13 && g_did[2] == "ae1.2" && g_did[11] == "ar1.2.0" && g_did.back() == "kp500");
+  // Copied at this generation: nothing recorded.
+  g_first = false;
+  g_stale = false;
+  g_did.clear();
+  CK(tx::alias_with(c, h, list, 1, 2) && (g_did == std::vector<std::string>{"ae1.2"}));
+  // Written since, a read between (the use did not change): copied again with the buffer made before.
+  g_stale = true;
+  g_epoch = 3;
+  g_did.clear();
+  CK(tx::alias_with(c, h, list, 1, 2));
+  CK(g_did.size() == 11 && g_did[0] == "ae1.2" && g_did[1] == "lu1.1024" && g_did[9] == "ar1.2.3" &&
+     g_did[10] == "kp500");
+  tx::forget_by(h, 1);
+  g_first = true;
+  g_stale = false;
+  g_epoch = 0;
+  g_did.clear();
+}
 
 TEST(texture_alias_copies) {
   const tx::AliasCalls c = calls();

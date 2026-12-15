@@ -206,12 +206,27 @@ bool HostList::uses(object::This resource, const std::shared_ptr<resource::HostT
     if (before != cls) n.seen = 0;
     n.seen |= wanted;
     n.write |= write;
+    if (write) ++n.write_epoch;
   }
   if (before == cls) return false;
   uses_changed.fetch_add(1, std::memory_order_relaxed);
   // (A texture the list names first has no draw of the list that made it readable.)
   if (write && before != 0) texture_writes_.fetch_add(1, std::memory_order_relaxed);
   return true;
+}
+
+std::pair<bool, u64> HostList::alias_write_epoch(const std::shared_ptr<resource::HostTexture>& alias,
+                                                const std::shared_ptr<resource::HostTexture>& source) const {
+  OwnerLock lock(named_mu);
+  const Named* const from = named.find(key(source.get()));
+  const u64 epoch = from != nullptr ? from->write_epoch : 0;
+  return {named_of(named, alias).alias_copy.needs_refresh(key(source.get()), epoch), epoch};
+}
+
+void HostList::alias_refreshed(const std::shared_ptr<resource::HostTexture>& alias,
+                               const std::shared_ptr<resource::HostTexture>& source, u64 source_epoch) const {
+  OwnerLock lock(named_mu);
+  named_of(named, alias).alias_copy.refreshed(key(source.get()), source_epoch);
 }
 
 u64 HostList::texture_writes() const noexcept { return texture_writes_.load(std::memory_order_relaxed); }
@@ -224,7 +239,9 @@ void HostList::stated(const std::shared_ptr<resource::HostTexture>& copy, const 
                       bool written) const {
   {
     OwnerLock lock(named_mu);
-    named_of(named, copy).write |= written;
+    Named& n = named_of(named, copy);
+    n.write |= written;
+    if (written) ++n.write_epoch;
   }
   OwnerLock lock(entries_mu);
   entries.push_back(Stated{copy, sub, layout});

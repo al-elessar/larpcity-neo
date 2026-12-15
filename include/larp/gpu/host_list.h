@@ -60,6 +60,21 @@ struct Shadow;
 
 namespace larp::gpu::list {
 
+// The source a view's texture was last copied from in a list and that source's write generation then
+// (texture::alias, upstream larp #6697). The view is copied again when either is another now: a read of the source
+// between its write and the view's read does not hide the write.
+struct AliasCopyState {
+  usize source = 0;
+  u64 write_epoch = 0;
+  [[nodiscard]] bool needs_refresh(usize from, u64 epoch) const noexcept {
+    return source != from || write_epoch != epoch;
+  }
+  void refreshed(usize from, u64 epoch) noexcept {
+    source = from;
+    write_epoch = epoch;
+  }
+};
+
 // What a list does with a title texture (HostList::named).
 struct Named {
   // Held until the list is reset.
@@ -71,6 +86,11 @@ struct Named {
   // A command of the list writes it, or a barrier of the title's in the list takes it to a layout the title writes
   // it in.
   bool write = false;
+  // How often either happened in the list: its contents' generation.
+  u64 write_epoch = 0;
+  // For the texture of a view the title placed in another texture's memory: the source and generation last copied
+  // into it (HostList::alias_write_epoch).
+  AliasCopyState alias_copy;
 };
 
 // A barrier entry of the title's for the list's submission: host copy, subresource range, host layout.
@@ -148,6 +168,14 @@ struct HostList {
   // needs legacy state `wanted`: noted that the list names it and whether it writes it, and a write for the copy
   // back; a texture of the layer's own is moved for the use. Whether the use is another than the list's last of it.
   bool uses(object::This resource, const std::shared_ptr<resource::HostTexture>& copy, u32 wanted) const;
+  // texture::alias reads view texture `alias` from `source`: whether the list has no copy into it yet of `source` as
+  // the list last wrote it, and `source`'s write generation now. Give that generation to alias_refreshed once the
+  // copy is recorded.
+  [[nodiscard]] std::pair<bool, u64> alias_write_epoch(const std::shared_ptr<resource::HostTexture>& alias,
+                                                       const std::shared_ptr<resource::HostTexture>& source) const;
+  // The copy into `alias` of `source` at write generation `source_epoch` is recorded.
+  void alias_refreshed(const std::shared_ptr<resource::HostTexture>& alias,
+                       const std::shared_ptr<resource::HostTexture>& source, u64 source_epoch) const;
   // How often a texture the list names went from another use to one that writes it.
   [[nodiscard]] u64 texture_writes() const noexcept;
   // (id, how often the last use of a texture it names changed).

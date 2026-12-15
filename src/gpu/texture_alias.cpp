@@ -4,6 +4,7 @@
 #include <format>
 #include <memory>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 #include "larp/gpu/formats.h"
@@ -42,6 +43,8 @@ void set_alias_calls(const AliasCalls& c) noexcept {
   take(merged.say, c.say);
   take(merged.first_use, c.first_use);
   take(merged.source_used, c.source_used);
+  take(merged.alias_epoch, c.alias_epoch);
+  take(merged.alias_refreshed, c.alias_refreshed);
   take(merged.list_uses, c.list_uses);
   take(merged.formatviews_copies, c.formatviews_copies);
   take(merged.barrier, c.barrier);
@@ -115,14 +118,18 @@ bool alias_with(const AliasCalls& c, Held& h, const list::HostList* list, usize 
   const std::shared_ptr<Through> through = through_for(c, h, placed, source, to, from, fresh);
   if (!through) return false;
   const bool first = c.first_use(list, placed);
-  // Copied at the list's first use of the view and again after a write of the source in the list (its last use is
-  // then another than this read). The copy stands where the title reads the view: the source in a layout shaders
-  // read it in, which holds a copy's read (barriers); the view's own texture is one the title does not track, in
-  // the common layout, which holds the copy's write.
+  // Copied at the list's first use of the view, again after a write of the source in the list (its last use is
+  // then another than this read), and again whenever the source's write generation is another than at the view's
+  // last copy: a read of the source between its write and this one does not hide the write (upstream larp #6697).
+  // The copy stands where the title reads the view: the source in a layout shaders read it in, which holds a copy's
+  // read (barriers); the view's own texture is one the title does not track, in the common layout, which holds the
+  // copy's write.
   const bool written = c.source_used(list, source, kStateCopySource);
+  const auto [stale, epoch] =
+      c.alias_epoch != nullptr ? c.alias_epoch(list, placed, source) : std::pair<bool, u64>{false, 0};
   // First-use tracking is keyed by address. A new layout can reuse that address
   // even within this list, so its first copy must still be recorded.
-  if (!fresh && !first && !written) return true;
+  if (!fresh && !first && !written && !stale) return true;
   c.list_uses(list, placed, kStateCopyDest);
   const auto part = [](ID3D12Resource* texture, usize index) {
     return CopyPlace{texture, false, static_cast<u32>(index), Footprint{}};
@@ -137,6 +144,7 @@ bool alias_with(const AliasCalls& c, Held& h, const list::HostList* list, usize 
   for (usize index = 0; index < through->parts.size(); ++index)
     c.copy(list, part(to, index), rows(through->parts[index].second));
   c.barrier(list, through->buffer, kStateCopySource, kStateCommon);
+  if (c.alias_refreshed != nullptr) c.alias_refreshed(list, placed, source, epoch);
   c.keep(list, through->buffer);
   return true;
 }

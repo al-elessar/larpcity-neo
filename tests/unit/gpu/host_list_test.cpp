@@ -276,6 +276,55 @@ TEST(gpu_host_list_uses_counts) {
   put_back();
 }
 
+// upstream larp #6697: the state a view's texture keeps of its last alias copy.
+TEST(gpu_host_list_alias_copy_state_follows_the_source_and_its_writes) {
+  ls::AliasCopyState alias;
+  CK(alias.needs_refresh(1, 0));
+  alias.refreshed(1, 0);
+  CK(!alias.needs_refresh(1, 0));
+  // The source written: a read of it since changes nothing, the view stays to be copied.
+  CK(alias.needs_refresh(1, 1));
+  CK(alias.needs_refresh(1, 1));
+  alias.refreshed(1, 1);
+  CK(!alias.needs_refresh(1, 1));
+  CK(alias.needs_refresh(1, 2));
+  // Another source at the same generation, and another view of the same source, each their own.
+  alias.refreshed(1, 4);
+  CK(alias.needs_refresh(2, 4));
+  const ls::AliasCopyState other;
+  CK(other.needs_refresh(1, 4));
+}
+
+// upstream larp #6697: a write of the source, then a read of it, then the view's read: the view is copied again
+// (HostList::uses reports no change for the second read, so the copy hangs on the write generation).
+TEST(gpu_host_list_alias_write_epoch_sees_a_write_behind_a_read) {
+  stand_ins();
+  ls::HostList list;
+  const auto source = texture(std::nullopt);
+  const auto view = texture(std::nullopt);
+  const auto r = reinterpret_cast<gpu::object::This>(usize{0x40});
+  // Never written in the list: generation 0, the view not yet copied.
+  CK((list.alias_write_epoch(view, source) == std::pair<bool, u64>{true, 0}));
+  list.alias_refreshed(view, source, 0);
+  CK((list.alias_write_epoch(view, source) == std::pair<bool, u64>{false, 0}));
+  (void)list.uses(r, source, 0x8);   // a write
+  (void)list.uses(r, source, 0x80);  // a read
+  CK(!list.uses(r, source, 0x800));  // the alias's copy read: no change of use, the write behind the read
+  CK((list.alias_write_epoch(view, source) == std::pair<bool, u64>{true, 1}));
+  list.alias_refreshed(view, source, 1);
+  CK((list.alias_write_epoch(view, source) == std::pair<bool, u64>{false, 1}));
+  // A barrier of the title's to a layout it writes in: another generation; one it reads in: the same.
+  list.stated(source, gpu::barriers::kWhole, 5, false);
+  CK((list.alias_write_epoch(view, source) == std::pair<bool, u64>{false, 1}));
+  list.stated(source, gpu::barriers::kWhole, 5, true);
+  CK((list.alias_write_epoch(view, source) == std::pair<bool, u64>{true, 2}));
+  // Another source for the view: copied again whatever its generation.
+  const auto other = texture(std::nullopt);
+  list.alias_refreshed(view, source, 2);
+  CK(list.alias_write_epoch(view, other).first);
+  put_back();
+}
+
 TEST(gpu_host_list_own_moved_and_back) {
   stand_ins();
   ls::HostList list;

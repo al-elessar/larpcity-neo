@@ -240,6 +240,12 @@ struct AliasCalls {
   // resource::host_side(source), and if there is one HostList::uses(source, its copy, wanted): whether the use is
   // another than the list's last of it.
   bool (*source_used)(const list::HostList* list, usize source, u32 wanted) = nullptr;
+  // resource::host_copy(placed) and resource::host_side(source), and if both are there HostList::alias_write_epoch
+  // of them: whether the view's texture has no copy of the source as the list last wrote it, and the source's write
+  // generation; {false, 0} where either has none, as with the entry null.
+  std::pair<bool, u64> (*alias_epoch)(const list::HostList* list, usize placed, usize source) = nullptr;
+  // The same copies, HostList::alias_refreshed(placed's, source's, epoch): the copy is recorded (null: nothing).
+  void (*alias_refreshed)(const list::HostList* list, usize placed, usize source, u64 epoch) = nullptr;
   // list::uses(list, resource, state).
   void (*list_uses)(const list::HostList* list, usize resource, u32 state) = nullptr;
   // formatviews::add(N::Copies, 1) (null: nothing; formatviews::install() fills it; only diagnostics read the
@@ -264,9 +270,11 @@ bool alias_with(const AliasCalls& c, Held& h, const list::HostList* list, usize 
 // host wrote to `source`: the texels of every level and layer are copied as
 // they are, through a buffer (the host copies between two formats of one
 // texel width in no other way). Recorded the first time the list reads the
-// view and again whenever the list used `source` in another way since (wrote
-// it). False if the copy cannot be made: the view shows what `placed`'s own
-// host copy holds. DrawHooks::texture_alias.
+// view, again whenever the list used `source` in another way since (wrote
+// it), and again whenever the list wrote `source` since the view's last copy,
+// a read of `source` between or not (upstream larp #6697). False if the copy
+// cannot be made: the view shows what `placed`'s own host copy holds.
+// DrawHooks::texture_alias.
 bool alias(const list::HostList* list, usize placed, usize source);
 
 // texture.rs in the tables that ask it: ListHooks texture_host_written and

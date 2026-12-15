@@ -106,6 +106,19 @@ bool real_source_used(const list::HostList* list, usize source, u32 wanted) {
   return side && list->uses(as_this(source), side.host, wanted);
 }
 
+std::pair<bool, u64> real_alias_epoch(const list::HostList* list, usize placed, usize source) {
+  const std::shared_ptr<resource::HostTexture> to = resource::host_copy(as_this(placed));
+  const resource::Made from = resource::host_side(as_this(source));
+  if (!to || !from) return {false, 0};
+  return list->alias_write_epoch(to, from.host);
+}
+
+void real_alias_refreshed(const list::HostList* list, usize placed, usize source, u64 epoch) {
+  const std::shared_ptr<resource::HostTexture> to = resource::host_copy(as_this(placed));
+  const resource::Made from = resource::host_side(as_this(source));
+  if (to && from) list->alias_refreshed(to, from.host, epoch);
+}
+
 void real_list_uses(const list::HostList* list, usize resource, u32 state) {
   list::uses(list, as_this(resource), state);
 }
@@ -137,6 +150,8 @@ AliasCalls real_alias_calls() noexcept {
   c.say = &real_say;
   c.first_use = &real_first_use;
   c.source_used = &real_source_used;
+  c.alias_epoch = &real_alias_epoch;
+  c.alias_refreshed = &real_alias_refreshed;
   c.list_uses = &real_list_uses;
   c.barrier = &real_barrier;
   c.copy = &real_copy;
