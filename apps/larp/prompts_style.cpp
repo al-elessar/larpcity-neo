@@ -1,6 +1,7 @@
 // The prompt style's choice, apart from what it reads from the host (the
-// released Rust build's run.rs, 06c7b857: `prompts_asked` and
-// `pick_prompt_style`; larp-hle's `playstation::in_path`); see prompts.h.
+// released Rust build's run.rs, 06c7b857: `prompts_asked`, with the `pad`
+// word of upstream larp #3534, and `pick_prompt_style`; larp-hle's
+// `playstation::in_path`); see prompts.h.
 #include "prompts.h"
 
 #include "larp/core/switch.h"
@@ -9,11 +10,11 @@ namespace larp::app::prompts {
 
 Asked prompts_asked(std::optional<std::string_view> value) {
   static constexpr std::string_view words[] = {
-      "auto", "playstation", "ps", "dualsense", "keys", "keycaps", "keyboard", "kb", "xbox",
+      "auto", "playstation", "ps", "dualsense", "keys", "keycaps", "keyboard", "kb", "xbox", "pad",
   };
   const std::optional<std::string_view> word = switches::word_in("LARP_PROMPTS", value, words);
   if (!word) return Asked{};
-  if (*word == "xbox") return Asked{.kind = Asked::Kind::Xbox};
+  if (*word == "xbox" || *word == "pad") return Asked{.kind = Asked::Kind::Xbox};
   if (*word == "playstation" || *word == "ps" || *word == "dualsense")
     return Asked{.kind = Asked::Kind::Forced, .style = Style::PlayStation};
   if (*word == "keys" || *word == "keycaps" || *word == "keyboard" || *word == "kb")

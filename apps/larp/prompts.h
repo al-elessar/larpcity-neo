@@ -10,7 +10,7 @@
 //     no controller at all                   -> keyboard key caps
 //   LARP_PROMPTS=playstation|ps|dualsense: PlayStation symbols
 //   LARP_PROMPTS=keys|keycaps|keyboard|kb: keyboard key caps
-//   LARP_PROMPTS=xbox: the title's own pictures
+//   LARP_PROMPTS=xbox|pad: the title's own pictures
 //
 // This build draws no PlayStation symbols (larp/game/prompts.h): where that
 // style is chosen, the title's own pictures stay and the line says so.

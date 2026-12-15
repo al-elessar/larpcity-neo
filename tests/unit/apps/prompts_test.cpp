@@ -45,6 +45,9 @@ TEST(prompts_variable_maps_each_word_to_its_style) {
   CHECK(ap::prompts_asked(std::nullopt) == Asked{});
   CHECK(ap::prompts_asked("auto") == Asked{});
   CHECK(ap::prompts_asked("xbox") == Asked{.kind = Asked::Kind::Xbox});
+  // `pad` is another word for the stock pictures (upstream larp #3534).
+  CHECK(ap::prompts_asked("pad") == Asked{.kind = Asked::Kind::Xbox});
+  CHECK(ap::prompts_asked(" Pad ") == Asked{.kind = Asked::Kind::Xbox});
   for (const std::string_view v : {"playstation", "ps", "dualsense", " PS "})
     CHECK(ap::prompts_asked(v) == forced(Style::PlayStation));
   for (const std::string_view v : {"keys", "keycaps", "keyboard", "kb", "Keys\r"})
