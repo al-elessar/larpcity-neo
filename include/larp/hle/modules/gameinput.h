@@ -1,7 +1,8 @@
 // `gameinput.dll`: input devices from the host (port of larp-hle
 // modules/gameinput.rs at 06c7b857). The title gets six: a gamepad per host
 // slot (0-3), connected while the host lists a pad there; a stand-in gamepad
-// (FALLBACK), connected while no host slot has one; and the keyboard.
+// (FALLBACK), connected while no host slot has one, except while the pad in
+// use is gone (gameinput/drop_pause.h); and the keyboard.
 //
 // The host's pads come from SDL3 when its DLL is there and starts
 // (gameinput/sdl.h: XInput's pads and the DualShock 4 and DualSense too),

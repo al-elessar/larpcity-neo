@@ -25,6 +25,7 @@
 #include "larp/hle/modules/gameinput.h"
 #include "larp/hle/modules/gameinput/actions.h"
 #include "larp/hle/modules/gameinput/controls.h"
+#include "larp/hle/modules/gameinput/drop_pause.h"
 #include "larp/hle/modules/gameinput/mouse.h"
 #include "larp/hle/modules/gameinput/taps.h"
 #include "larp/hle/mousehook.h"
@@ -895,6 +896,70 @@ TEST(gameinput_each_last_device_kind_reads_back_and_nothing_used_reads_as_none) 
     CHECK(gi::last_input_of(static_cast<u8>(input)) == std::optional(input));
   CHECK(!gi::last_input_of(0).has_value());
   CHECK(!gi::last_input_of(4).has_value());
+}
+
+// The stand-in pad held back while the pad in use is gone (larp-hle's
+// drop_pause.rs tests, upstream larp #6582; Neo has no Nintendo pads).
+constexpr gi::Seen kPadSeen{.any_pad = true, .last = gi::LastInput::Pad, .blocked = false};
+constexpr gi::Seen kGone{.any_pad = false, .last = gi::LastInput::Pad, .blocked = false};
+constexpr gi::Seen kKbm{.any_pad = false, .last = gi::LastInput::KeyboardMouse, .blocked = false};
+
+TEST(drop_pause_the_pad_in_use_going_holds_the_stand_in_back_until_the_keyboard_or_mouse) {
+  gi::DropPause p;
+  CHECK(!p.poll(kPadSeen));
+  bool all = true;
+  for (int i = 0; i < 1000; ++i) all = p.poll(kGone) && all;
+  CHECK(all);
+  // The input that ends it reaches the title on the stand-in.
+  CHECK(!p.poll(kKbm));
+  CHECK(!p.poll(kKbm));
+}
+
+TEST(drop_pause_every_kind_of_pad_counts_as_the_pad_in_use) {
+  for (const gi::LastInput kind : {gi::LastInput::Pad, gi::LastInput::PlayStationPad}) {
+    gi::DropPause p;
+    p.poll(gi::Seen{.any_pad = true, .last = kind, .blocked = false});
+    CHECK(p.poll(gi::Seen{.any_pad = false, .last = kind, .blocked = false}));
+  }
+}
+
+TEST(drop_pause_a_pad_connecting_again_ends_it_and_another_drop_holds_again) {
+  gi::DropPause p;
+  p.poll(kPadSeen);
+  CHECK(p.poll(kGone));
+  CHECK(!p.poll(kPadSeen));
+  // Still the device used last: going again holds again.
+  CHECK(p.poll(kGone));
+  CHECK(!p.poll(kPadSeen));
+  // The keyboard used since: a drop does not hold.
+  p.poll(gi::Seen{.any_pad = true, .last = gi::LastInput::KeyboardMouse, .blocked = false});
+  CHECK(!p.poll(kKbm));
+  CHECK(!p.poll(kPadSeen));
+  CHECK(p.poll(kGone));
+}
+
+TEST(drop_pause_no_hold_when_the_keyboard_was_used_last_nothing_was_used_or_f10_holds_input) {
+  {
+    gi::DropPause p;
+    p.poll(gi::Seen{.any_pad = true, .last = gi::LastInput::KeyboardMouse, .blocked = false});
+    CHECK(!p.poll(kKbm));
+  }
+  {
+    gi::DropPause p;
+    p.poll(gi::Seen{.any_pad = true, .last = std::nullopt, .blocked = false});
+    CHECK(!p.poll(gi::Seen{.any_pad = false, .last = std::nullopt, .blocked = false}));
+  }
+  {
+    gi::DropPause p;
+    p.poll(kPadSeen);
+    CHECK(!p.poll(gi::Seen{.any_pad = false, .last = gi::LastInput::Pad, .blocked = true}));
+    CHECK(!p.poll(kGone));
+  }
+  {
+    // Starting with no pad holds nothing.
+    gi::DropPause p;
+    CHECK(!p.poll(kGone));
+  }
 }
 
 TEST(gameinput_a_host_pad_used_counts_as_the_last_device_whichever_source_reads_it) {

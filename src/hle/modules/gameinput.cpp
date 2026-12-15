@@ -19,6 +19,7 @@
 #include "larp/hle/gpu_hooks.h"
 #include "larp/hle/host.h"
 #include "larp/hle/modules/gameinput/controls.h"
+#include "larp/hle/modules/gameinput/drop_pause.h"
 #include "larp/hle/modules/gameinput/mouse.h"
 #include "gameinput/menu_share.h"
 #include "larp/hle/modules/gameinput/script.h"
@@ -464,6 +465,9 @@ struct Slot {
 struct State {
   /// The keys were mapped onto the pads at the last poll.
   bool mapped = true;
+  /// Holds the stand-in pad back while the pad in use is gone (upstream
+  /// larp #6582).
+  DropPause drop_pause;
   std::array<taps::Taps, FALLBACK + 1> taps{};
   std::array<Slot, DEVICES> slots;
   std::vector<Registration> callbacks;
@@ -515,6 +519,9 @@ struct State {
     if (!keys.empty()) note_input(LastInput::KeyboardMouse);
     bool any_pad = false;
     for (const auto& pad : pads) any_pad = any_pad || pad.has_value();
+    // While the pad in use is gone, no stand-in: the title shows its own
+    // "controller disconnected" screen.
+    const bool held_back = drop_pause.poll(Seen{.any_pad = any_pad, .last = last_input(), .blocked = blocked});
     const bool now_mapped = !blocked && maps_keys();
     if (std::exchange(mapped, now_mapped) != now_mapped) {
       // Relative mouse packets received during the other device's turn must
@@ -525,8 +532,10 @@ struct State {
     const PadState typed = now_mapped ? sample_keys(keys, &sample, system_chord) : PadState{};
     const bool capture = now_mapped && mouse::mouse_captured();
     for (usize slot = 0; slot <= FALLBACK; ++slot) {
-      // The stand-in pad is there only while no host slot has one.
-      std::optional<PadState> pad = slot < PADS ? pads[slot] : (any_pad ? std::nullopt : std::optional(PadState{}));
+      // The stand-in pad is there only while no host slot has one, and not
+      // while the pad in use is gone.
+      std::optional<PadState> pad =
+          slot < PADS ? pads[slot] : (any_pad || held_back ? std::nullopt : std::optional(PadState{}));
       // The keyboard also presses every connected pad: hosts list pads that
       // press nothing (a keyboard's analog-joystick interface, a virtual
       // copy of a pad), and with one listed the stand-in is gone, so a title
